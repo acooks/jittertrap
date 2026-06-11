@@ -1,0 +1,11 @@
+{
+	"luci-app-jittertrap": {
+		"description": "Grant access to JitterTrap configuration",
+		"read": {
+			"uci": [ "jittertrap" ]
+		},
+		"write": {
+			"uci": [ "jittertrap" ]
+		}
+	}
+}
