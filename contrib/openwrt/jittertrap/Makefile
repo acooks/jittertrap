@@ -26,7 +26,7 @@ define Package/jittertrap
   CATEGORY:=Network
   TITLE:=Jitter and latency measurement tool
   URL:=https://github.com/acooks/jittertrap
-  DEPENDS:=+libwebsockets +jansson +libpcap +libcap +zlib +libnl-core +libnl-route
+  DEPENDS:=+libwebsockets-openssl +jansson +libpcap +libcap +zlib +libnl-core +libnl-route
   USERID:=jittertrap=387:jittertrap=387
 endef
 
