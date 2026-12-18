@@ -6,6 +6,12 @@
 ((my) => {
   'use strict';
 
+  /* Extra guidance shown with known server error codes */
+  const ERROR_TIPS = {
+    max_connections: "Close other JitterTrap tabs or windows and refresh this page.",
+    too_slow: "Your connection may be too slow. Try using a faster network or reducing the sample rate."
+  };
+
   my.ws = {};
 
   let selectedIface = {}; // set on dev_select message
@@ -292,16 +298,13 @@
     const errorMsgElement = $("#error-msg");
     const errorModalElement = $("#error-modal");
 
-    let userMessage = params.text || "Unknown server error";
+    /* Server text is shown as text, never parsed as HTML */
+    errorMsgElement.empty().append($("<p>").text(params.text || "Unknown server error"));
 
     /* Add specific guidance for known error codes */
-    if (params.code === "max_connections") {
-      userMessage += "<br><br><strong>Tip:</strong> Close other JitterTrap tabs or windows and refresh this page.";
-    } else if (params.code === "too_slow") {
-      userMessage += "<br><br><strong>Tip:</strong> Your connection may be too slow. Try using a faster network or reducing the sample rate.";
+    if (Object.hasOwn(ERROR_TIPS, params.code)) {
+      errorMsgElement.append($("<p>").append($("<strong>").text("Tip: "), ERROR_TIPS[params.code]));
     }
-
-    errorMsgElement.html("<p>" + userMessage + "</p>");
     errorModalElement.modal('show');
   };
 

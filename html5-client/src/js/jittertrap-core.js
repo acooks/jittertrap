@@ -1133,6 +1133,56 @@
            '/' + flow.dport + '/' + flow.proto + '/' + flow.tclass;
   };
 
+  /*
+   * Flow fields come from the server, partly derived from captured packets,
+   * and end up in HTML, attributes and CSS selectors. Check them once here:
+   * addresses/labels must be plain text (no '/', which also delimits flow
+   * keys), and every numeric field a number (absent -> 0). Histograms are
+   * coerced in place and absent ones get shared read-only defaults.
+   */
+  const FLOW_LABEL_RE = /^[0-9A-Za-z.:_-]*$/;
+  const FLOW_LABEL_FIELDS = ['src', 'dst', 'proto', 'tclass'];
+  const FLOW_NUM_FIELDS = [
+    'sport', 'dport',
+    'video_type', 'video_codec', 'video_jitter_us', 'video_seq_loss',
+    'video_cc_errors', 'video_ssrc', 'video_codec_source', 'video_width',
+    'video_height', 'video_profile', 'video_level', 'video_fps_x100',
+    'video_bitrate_kbps', 'video_gop_frames', 'video_keyframes', 'video_frames',
+    'audio_type', 'audio_codec', 'audio_sample_rate', 'audio_jitter_us',
+    'audio_seq_loss', 'audio_ssrc', 'audio_bitrate_kbps', 'health_rtt_samples',
+    'health_status', 'health_flags', 'ipg_samples', 'ipg_mean_us',
+    'frame_size_samples', 'frame_size_mean', 'frame_size_variance', 'frame_size_min',
+    'frame_size_max', 'pps_samples', 'pps_mean', 'pps_variance'
+  ];
+  const FLOW_HIST_DEFAULTS = {
+    video_jitter_hist: null,
+    health_rtt_hist: DEFAULT_RTT_HIST,
+    ipg_hist: DEFAULT_IPG_HIST,
+    frame_size_hist: null,
+    pps_hist: null
+  };
+  const toNum = (v) => Number(v) || 0;
+
+  const sanitizeFlow = function (flow) {
+    for (const k of FLOW_LABEL_FIELDS) {
+      if (typeof flow[k] !== 'string' || !FLOW_LABEL_RE.test(flow[k])) {
+        return false;
+      }
+    }
+    for (const k of FLOW_NUM_FIELDS) {
+      flow[k] = toNum(flow[k]);
+    }
+    for (const k in FLOW_HIST_DEFAULTS) {
+      const h = flow[k];
+      if (Array.isArray(h)) {
+        for (let j = 0; j < h.length; j++) h[j] = toNum(h[j]);
+      } else {
+        flow[k] = FLOW_HIST_DEFAULTS[k];
+      }
+    }
+    return true;
+  };
+
   const msgToFlows = function (msg, timestamp) {
     const interval = msg.interval_ns;
     const fcnt = msg.flows.length;
@@ -1149,7 +1199,14 @@
     flowsTS[interval].push(sample_slice);
 
     for (let i = 0; i < fcnt; i++) {
-      const fkey = getFlowKey(interval, msg.flows[i]);
+      /* Reuse the JSON-parsed flow object directly instead of copying all
+       * properties (saves ~20 allocations per message). */
+      const flow = msg.flows[i];
+      if (!sanitizeFlow(flow)) {
+        console.warn('Ignoring flow with malformed address/label fields', flow);
+        continue;
+      }
+      const fkey = getFlowKey(interval, flow);
 
       /* create new flow entry if we haven't seen it before */
       if (!flowsTotals[interval][fkey]) {
@@ -1160,60 +1217,6 @@
         };
         flowRank[interval].push(fkey);
       }
-
-      /* Reuse the JSON-parsed flow object directly instead of copying all properties.
-       * This eliminates ~20 object allocations per message.
-       * Just set defaults for optional fields that might be undefined. */
-      const flow = msg.flows[i];
-
-      /* Set defaults for optional video fields */
-      if (flow.video_type === undefined) flow.video_type = 0;
-      if (flow.video_codec === undefined) flow.video_codec = 0;
-      if (flow.video_jitter_us === undefined) flow.video_jitter_us = 0;
-      if (flow.video_seq_loss === undefined) flow.video_seq_loss = 0;
-      if (flow.video_cc_errors === undefined) flow.video_cc_errors = 0;
-      if (flow.video_ssrc === undefined) flow.video_ssrc = 0;
-      if (flow.video_codec_source === undefined) flow.video_codec_source = 0;
-      if (flow.video_width === undefined) flow.video_width = 0;
-      if (flow.video_height === undefined) flow.video_height = 0;
-      if (flow.video_profile === undefined) flow.video_profile = 0;
-      if (flow.video_level === undefined) flow.video_level = 0;
-      if (flow.video_fps_x100 === undefined) flow.video_fps_x100 = 0;
-      if (flow.video_bitrate_kbps === undefined) flow.video_bitrate_kbps = 0;
-      if (flow.video_gop_frames === undefined) flow.video_gop_frames = 0;
-      if (flow.video_keyframes === undefined) flow.video_keyframes = 0;
-      if (flow.video_frames === undefined) flow.video_frames = 0;
-
-      /* Set defaults for optional audio fields */
-      if (flow.audio_type === undefined) flow.audio_type = 0;
-      if (flow.audio_codec === undefined) flow.audio_codec = 0;
-      if (flow.audio_sample_rate === undefined) flow.audio_sample_rate = 0;
-      if (flow.audio_jitter_us === undefined) flow.audio_jitter_us = 0;
-      if (flow.audio_seq_loss === undefined) flow.audio_seq_loss = 0;
-      if (flow.audio_ssrc === undefined) flow.audio_ssrc = 0;
-      if (flow.audio_bitrate_kbps === undefined) flow.audio_bitrate_kbps = 0;
-
-      /* Set defaults for optional health fields
-       * Use shared constants for read-only histograms (reduces GC pressure) */
-      if (flow.health_rtt_hist === undefined) flow.health_rtt_hist = DEFAULT_RTT_HIST;
-      if (flow.health_rtt_samples === undefined) flow.health_rtt_samples = 0;
-      if (flow.health_status === undefined) flow.health_status = 0;
-      if (flow.health_flags === undefined) flow.health_flags = 0;
-
-      /* Set defaults for optional histogram fields */
-      if (flow.ipg_hist === undefined) flow.ipg_hist = DEFAULT_IPG_HIST;
-      if (flow.ipg_samples === undefined) flow.ipg_samples = 0;
-      if (flow.ipg_mean_us === undefined) flow.ipg_mean_us = 0;
-      if (flow.frame_size_hist === undefined) flow.frame_size_hist = null;
-      if (flow.frame_size_samples === undefined) flow.frame_size_samples = 0;
-      if (flow.frame_size_mean === undefined) flow.frame_size_mean = 0;
-      if (flow.frame_size_variance === undefined) flow.frame_size_variance = 0;
-      if (flow.frame_size_min === undefined) flow.frame_size_min = 0;
-      if (flow.frame_size_max === undefined) flow.frame_size_max = 0;
-      if (flow.pps_hist === undefined) flow.pps_hist = null;
-      if (flow.pps_samples === undefined) flow.pps_samples = 0;
-      if (flow.pps_mean === undefined) flow.pps_mean = 0;
-      if (flow.pps_variance === undefined) flow.pps_variance = 0;
 
       sample_slice[fkey] = flow;
 

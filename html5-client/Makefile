@@ -124,5 +124,7 @@ install:
 	install -m 0644 ${OUT}/favicon.svg ${DESTDIR}/var/lib/jittertrap/
 
 .PHONY: test
-test:
-	@echo "No JavaScript tests currently defined"
+# Unit tests for the client's pure logic, run under node (no npm needed)
+.PHONY: test
+test: coreconfig
+	node --test test/*.test.js

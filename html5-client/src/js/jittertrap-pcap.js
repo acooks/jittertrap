@@ -154,6 +154,12 @@
                 'size:', formatBytes(params.file_size),
                 'packets:', params.packet_count);
 
+    /* The server only ever serves captures from /pcap/; refuse anything else */
+    if (typeof params.filename !== 'string' || !params.filename.startsWith('/pcap/')) {
+      console.error('[PCAP] Ignoring unexpected download path:', params.filename);
+      return;
+    }
+
     /* Create a temporary link and click it to download */
     const link = document.createElement('a');
     link.href = params.filename;
@@ -166,7 +172,7 @@
     const btn = $('#pcap-trigger-btn');
     btn.removeClass('btn-warning btn-secondary')
        .addClass('btn-success')
-       .html('<i class="fas fa-check"></i> ' + formatNumber(params.packet_count) + ' pkts');
+       .html('<i class="fas fa-check"></i> ' + formatNumber(Number(params.packet_count) || 0) + ' pkts');
 
     /* Reset after 2 seconds */
     setTimeout(function() {
