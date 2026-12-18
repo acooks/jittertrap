@@ -44,7 +44,7 @@ Jitter spikes in RTP streams commonly result from:
 **Sender**:
 - Sends RTP packets at 30 fps (33.33ms interval)
 - Every 3 seconds (configurable), sleeps for 200ms before sending
-- RTP timestamps advance steadily (based on wall clock at capture time)
+- RTP timestamps advance steadily (one frame interval per packet, independent of send time)
 - Arrival times show jitter, but timestamps remain smooth
 
 **Receiver**:

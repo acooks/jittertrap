@@ -18,7 +18,7 @@ from pathlib import Path
 # Add common utilities path
 sys.path.insert(0, str(Path(__file__).parent.parent.parent.parent))
 from common.network import create_udp_socket
-from common.protocol import RTPPacket
+from common.protocol import RTPPacket, h264_slice_payload
 from common.logging_utils import setup_logging, format_bytes
 
 
@@ -117,7 +117,7 @@ class JitterSpikeSender:
         last_status_time = self.start_time
 
         dest = (self.args.host, self.args.port)
-        payload = b'\x00' * self.args.payload_size
+        payload = h264_slice_payload(self.args.payload_size)
 
         logging.info(f"Starting RTP transmission for {self.args.duration}s...")
 
@@ -142,12 +142,7 @@ class JitterSpikeSender:
                     time.sleep(next_frame_time - now)
                     now = time.monotonic()
 
-                # Send RTP packet
-                # Calculate timestamp based on frame number (not wall clock)
-                # This way timestamp advances steadily while arrival time has jitter
-                frame_num = int((now - self.start_time) * self.args.frame_rate)
-                timestamp = int(frame_num * (RTPPacket.CLOCK_RATE_VIDEO / self.args.frame_rate))
-
+                timestamp = self.rtp.frame_timestamp(self.total_packets, self.args.frame_rate)
                 packet = self.rtp.build(payload, timestamp=timestamp, marker=True)
 
                 try:

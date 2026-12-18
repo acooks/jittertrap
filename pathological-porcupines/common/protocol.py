@@ -12,6 +12,14 @@ import random
 from typing import Tuple, Optional
 
 
+def h264_slice_payload(size: int) -> bytes:
+    """RTP payload that decodes as an H.264 non-IDR slice (NAL header 0x41,
+    nal_ref_idc=2, type=1), zero-padded to `size`. Monitors such as JitterTrap
+    only report RTP stream metrics once they recognise a video codec, so an
+    all-zero payload would hide the very pathology a test is producing."""
+    return b"\x41" + b"\x00" * max(0, size - 1)
+
+
 class RTPPacket:
     """
     RTP packet builder per RFC 3550.
@@ -90,6 +98,14 @@ class RTPPacket:
         self.sequence = initial_sequence if initial_sequence is not None else random.randint(0, 0xFFFF)
         self.timestamp = initial_timestamp if initial_timestamp is not None else random.randint(0, 0xFFFFFFFF)
         self.start_time = time.monotonic()
+
+    def frame_timestamp(self, frame_index: int, frame_rate: float) -> int:
+        """RTP timestamp of frame `frame_index` of a constant-rate stream.
+
+        This is media time, independent of when the packet is actually sent,
+        so send-time disturbances show up as jitter at the receiver instead
+        of being cancelled out by a wall-clock timestamp."""
+        return (self.timestamp + int(frame_index * self.clock_rate / frame_rate)) & 0xFFFFFFFF
 
     def build(
         self,
