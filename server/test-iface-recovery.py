@@ -22,19 +22,14 @@ Exit code is 0 on success, non-zero on any failure.
 import argparse
 import asyncio
 import json
-import os
-import signal
-import subprocess
 import sys
 import time
 import zlib
 from contextlib import asynccontextmanager
 
-try:
-    import websockets
-except ImportError:
-    print("Error: websockets module not found. Install with: pip install websockets")
-    sys.exit(2)
+import websockets
+
+from jtharness import SanitizerError, ensure_iface, server, sh
 
 WS_COMPRESS_HEADER = 0x01
 
@@ -135,63 +130,6 @@ class Client:
             if ts >= since_ts and k == kind:
                 return ts, p
         return None
-
-
-def sh(cmd, check=False):
-    """Run a shell command; capture output."""
-    r = subprocess.run(cmd, shell=True, capture_output=True, text=True)
-    if check and r.returncode != 0:
-        raise RuntimeError(f"{cmd!r} failed: {r.stderr}")
-    return r
-
-
-def ensure_iface(name):
-    sh(f"sudo -n ip link del {name} 2>/dev/null")
-    sh(f"sudo -n ip link add {name} type dummy", check=True)
-    sh(f"sudo -n ip link set {name} up")
-
-
-def remove_iface(name):
-    sh(f"sudo -n ip link del {name}")
-
-
-@asynccontextmanager
-async def server(port, allowed, binary):
-    """Start jt-server, yield log path, kill on exit."""
-    log_path = f"/tmp/jts-iface-recovery-{os.getpid()}.log"
-    if os.path.exists(log_path):
-        os.unlink(log_path)
-    env = os.environ.copy()
-    env.setdefault("ASAN_OPTIONS", "detect_leaks=1:halt_on_error=0:exitcode=23")
-    proc = subprocess.Popen(
-        [binary, "-p", str(port), "-a", allowed],
-        stdout=open(log_path, "w"),
-        stderr=subprocess.STDOUT,
-        env=env,
-        preexec_fn=os.setpgrp,
-    )
-    try:
-        for _ in range(50):
-            if proc.poll() is not None:
-                with open(log_path) as f:
-                    sys.stderr.write(f.read())
-                raise RuntimeError("server exited during startup")
-            r = sh(f"ss -ltn 'sport = :{port}' 2>/dev/null | grep -q :{port}")
-            if r.returncode == 0:
-                break
-            await asyncio.sleep(0.05)
-        else:
-            raise RuntimeError(f"server not listening on {port} after 2.5s")
-        yield log_path, proc
-    finally:
-        try:
-            os.killpg(proc.pid, signal.SIGTERM)
-            proc.wait(timeout=3)
-        except Exception:
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except Exception:
-                pass
 
 
 @asynccontextmanager
@@ -338,43 +276,33 @@ async def run_all(args):
         print("FAIL: passwordless sudo required (for `ip link` ops)")
         return 2
 
-    async with server(args.port, args.allowed, args.binary) as (log_path, proc):
-        results = []
-        try:
-            results.append(await test_non_active_add_remove(args.port))
-            results.append(await test_active_removal_autopromote(args.port))
-            results.append(await test_multi_client_coherence(args.port))
-            results.append(await test_stress_flap(args.port, args.cycles))
-            results.append(await test_stress_active_flap(args.port, args.active_cycles))
-        except AssertionError as e:
-            print(f"FAIL: {e}")
-            for r in results:
-                print(f"  ok: {r}")
-            print("---- last 80 lines of server log ----")
-            with open(log_path) as f:
-                lines = f.readlines()
-            sys.stdout.write("".join(lines[-80:]))
-            return 1
-        except Exception as e:
-            print(f"ERROR: {e}")
-            return 2
-
-        # Look for ASAN errors / unexpected fatal warnings in the server log.
-        with open(log_path) as f:
-            log_text = f.read()
-        for marker in ("ERROR: AddressSanitizer", "==ERROR==", "SUMMARY: AddressSanitizer"):
-            if marker in log_text:
-                print(f"FAIL: server log contains {marker!r}")
+    try:
+        async with server(args.binary, args.port, args.allowed, "iface-recovery") as (log, proc):
+            results = []
+            try:
+                results.append(await test_non_active_add_remove(args.port))
+                results.append(await test_active_removal_autopromote(args.port))
+                results.append(await test_multi_client_coherence(args.port))
+                results.append(await test_stress_flap(args.port, args.cycles))
+                results.append(await test_stress_active_flap(args.port, args.active_cycles))
+            except AssertionError as e:
+                print(f"FAIL: {e}")
                 for r in results:
                     print(f"  ok: {r}")
-                idx = log_text.find(marker)
-                print(log_text[max(0, idx - 200):idx + 2000])
+                print("---- last 80 lines of server log ----")
+                sys.stdout.write(log.tail(80))
                 return 1
+            except Exception as e:
+                print(f"ERROR: {e}")
+                return 2
+    except SanitizerError as e:
+        print("FAIL: sanitizer report in server log\n" + str(e))
+        return 1
 
-        for r in results:
-            print(f"ok: {r}")
-        print("All iface-recovery integration tests passed.")
-        return 0
+    for r in results:
+        print(f"ok: {r}")
+    print("All iface-recovery integration tests passed.")
+    return 0
 
 
 def main():
