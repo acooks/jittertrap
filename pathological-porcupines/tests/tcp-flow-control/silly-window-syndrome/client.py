@@ -24,6 +24,9 @@ from common.logging_utils import setup_logging, format_bytes
 DEFAULT_HOST = 'localhost'
 DEFAULT_PORT = 9999
 DEFAULT_DURATION = 30
+# Small send buffer: bounds the data still queued when the client closes,
+# which the deliberately slow server must drain (~1 KB/s) before it exits.
+DEFAULT_SEND_BUF = 4096
 
 
 def setup_argparse() -> argparse.Namespace:
@@ -50,8 +53,8 @@ JitterTrap observation:
                         help=f"Server port (default: {DEFAULT_PORT})")
     parser.add_argument("--duration", type=float, default=DEFAULT_DURATION,
                         help=f"Test duration in seconds (default: {DEFAULT_DURATION})")
-    parser.add_argument("--send-buf", type=int, default=None,
-                        help="SO_SNDBUF size (default: system default)")
+    parser.add_argument("--send-buf", type=int, default=DEFAULT_SEND_BUF,
+                        help=f"SO_SNDBUF size (default: {DEFAULT_SEND_BUF})")
     parser.add_argument("--verbose", "-v", action="store_true",
                         help="Verbose output")
     parser.add_argument("--quiet", "-q", action="store_true",
@@ -80,6 +83,11 @@ class SillyWindowClient:
 
         logging.info(f"Connecting to {self.args.host}:{self.args.port}...")
         self.socket.connect((self.args.host, self.args.port))
+        # With a timeout, send() returns as soon as part of the chunk is
+        # queued instead of blocking until all 64KB trickles through the
+        # tiny window, so the loop can honour --duration. Set after connect()
+        # so a server that is still starting doesn't fail the connect.
+        self.socket.settimeout(0.5)
 
         _, send_buf = get_socket_buffer_sizes(self.socket)
         logging.info(f"Connected. Send buffer: {format_bytes(send_buf)}")
@@ -108,6 +116,8 @@ class SillyWindowClient:
                     self.total_bytes += sent
                     self.send_count += 1
 
+                except socket.timeout:
+                    continue
                 except (BrokenPipeError, ConnectionResetError) as e:
                     logging.warning(f"Connection lost: {e}")
                     break

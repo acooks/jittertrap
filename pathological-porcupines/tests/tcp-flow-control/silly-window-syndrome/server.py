@@ -78,7 +78,6 @@ class SillyWindowServer:
         self.args = args
         self.server_socket = None
         self.client_socket = None
-        self.running = True
         self.total_bytes = 0
         self.read_count = 0
         self.start_time = None
@@ -133,24 +132,22 @@ class SillyWindowServer:
             # SWS trigger: read tiny amount
             return self.client_socket.recv(self.args.read_size)
 
-    def run(self) -> None:
-        """Main execution loop."""
+    def run(self) -> int:
+        """Serve one client session (the test runner waits for us). Returns exit code."""
         self.setup()
 
         try:
-            while self.running:
-                if not self.accept_connection():
-                    continue
-
-                self.handle_client()
-
+            if not self.accept_connection():
+                return 1
+            return self.handle_client()
         except KeyboardInterrupt:
             logging.info("Interrupted by user")
+            return 1
         finally:
             self.cleanup()
 
-    def handle_client(self) -> None:
-        """Handle a single client connection."""
+    def handle_client(self) -> int:
+        """Handle a single client connection. Returns the self-check exit code."""
         self.total_bytes = 0
         self.read_count = 0
         self.start_time = time.monotonic()
@@ -159,7 +156,7 @@ class SillyWindowServer:
         logging.info("Starting SWS receive loop (Ctrl+C to stop)")
 
         try:
-            while self.running:
+            while True:
                 # Small delay to simulate slow processing
                 if self.args.delay > 0:
                     time.sleep(self.args.delay)
@@ -193,29 +190,35 @@ class SillyWindowServer:
                     last_report_time = now
 
         finally:
-            self.report_final_stats()
             if self.client_socket:
                 self.client_socket.close()
                 self.client_socket = None
 
-    def report_final_stats(self) -> None:
-        """Report final statistics."""
-        if self.start_time is None or self.read_count == 0:
-            return
+        return self.report_final_stats()
 
-        elapsed = time.monotonic() - self.start_time
-        avg_read_size = self.total_bytes / self.read_count
-        reads_per_sec = self.read_count / elapsed
-        throughput = self.total_bytes / elapsed
+    def report_final_stats(self) -> int:
+        """Report final statistics and self-check. Returns exit code."""
+        if self.read_count:
+            elapsed = time.monotonic() - self.start_time
+            avg_read_size = self.total_bytes / self.read_count
+            reads_per_sec = self.read_count / elapsed
+            throughput = self.total_bytes / elapsed
 
-        logging.info(f"Session complete:")
-        logging.info(f"  Total: {format_bytes(self.total_bytes)} in {elapsed:.1f}s")
-        logging.info(f"  Reads: {self.read_count} ({reads_per_sec:.0f}/s)")
-        logging.info(f"  Avg read size: {avg_read_size:.1f} bytes")
-        logging.info(f"  Throughput: {throughput/1024:.1f} KB/s")
+            logging.info(f"Session complete:")
+            logging.info(f"  Total: {format_bytes(self.total_bytes)} in {elapsed:.1f}s")
+            logging.info(f"  Reads: {self.read_count} ({reads_per_sec:.0f}/s)")
+            logging.info(f"  Avg read size: {avg_read_size:.1f} bytes")
+            logging.info(f"  Throughput: {throughput/1024:.1f} KB/s")
 
-        if avg_read_size < 10:
-            logging.warning(f"SWS confirmed: average read size was only {avg_read_size:.1f} bytes!")
+            if avg_read_size < 10:
+                logging.warning(f"SWS confirmed: average read size was only {avg_read_size:.1f} bytes!")
+
+        # Read size depends on --read-size (0 demonstrates SWS avoidance),
+        # so the only mode-independent check is that the session carried data.
+        ok = self.read_count > 0
+        logging.info("Self-check results:")
+        logging.info(f"  [{'PASS' if ok else 'FAIL'}] Data received: {format_bytes(self.total_bytes)}")
+        return 0 if ok else 1
 
     def cleanup(self) -> None:
         """Clean up resources."""
@@ -232,8 +235,7 @@ def main() -> int:
 
     try:
         server = SillyWindowServer(args)
-        server.run()
-        return 0
+        return server.run()
     except Exception as e:
         logging.error(f"Error: {e}")
         return 1

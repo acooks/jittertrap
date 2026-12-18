@@ -772,16 +772,31 @@ if [[ "$CAPTURE_SCREENSHOTS" == "true" ]] && [[ -n "${SCREENSHOT_FD:-}" ]]; then
     rm -f "$EXIT_FILE" "$TRIGGER_FLAG"
 else
     # Simple execution without screenshot capture
-    ns_exec "$PP_NS_SOURCE" python3 "$SRC_SCRIPT" --host "$PP_DST_IP"
-    SRC_EXIT=$?
+    SRC_EXIT=0
+    ns_exec "$PP_NS_SOURCE" python3 "$SRC_SCRIPT" --host "$PP_DST_IP" || SRC_EXIT=$?
 fi
 
 echo "--- End Test Output ---"
 echo ""
 
-# Wait for destination to finish
-wait "$DEST_PID" 2>/dev/null || true
-DEST_EXIT=$?
+# Wait for destination to finish, but not forever: a server that never exits
+# would otherwise hang the suite. The grace covers receivers draining data
+# still queued when the sender closed. Capture its status with || so that set -e
+# doesn't abort, and so a failed self-check isn't masked as 0.
+DEST_GRACE=${PP_DEST_GRACE:-60}
+while kill -0 "$DEST_PID" 2>/dev/null && [[ $DEST_GRACE -gt 0 ]]; do
+    sleep 1
+    DEST_GRACE=$((DEST_GRACE - 1))
+done
+DEST_EXIT=0
+if kill -0 "$DEST_PID" 2>/dev/null; then
+    echo "Destination still running ${PP_DEST_GRACE:-60}s after the source finished"
+    kill_process "$DEST_PID" "destination process"
+    wait "$DEST_PID" 2>/dev/null || true
+    DEST_EXIT=124
+else
+    wait "$DEST_PID" 2>/dev/null || DEST_EXIT=$?
+fi
 
 # Clean up screenshot capture (before stopping JitterTrap)
 if [[ "$CAPTURE_SCREENSHOTS" == "true" ]]; then
