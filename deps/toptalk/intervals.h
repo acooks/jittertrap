@@ -109,4 +109,12 @@ void tt_bench_cleanup(void);
  * This is the hot path that runs for every captured packet. */
 void tt_bench_update_stats(struct flow_pkt *pkt);
 
+/* Start the interval clocks at `now`, then advance them to `now` (the
+ * capture thread does this every millisecond). */
+void tt_bench_start_intervals(struct timeval now);
+void tt_bench_expire_intervals(struct timeval now);
+
+/* Copy a flow's packets-per-second stats. Returns -1 if the flow is unknown. */
+int tt_bench_get_pps(const struct flow *key, struct flow_pps_info *out);
+
 #endif
