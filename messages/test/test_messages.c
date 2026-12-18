@@ -12,6 +12,58 @@
 #include "jt_msg_sample_period.h"
 #include "jt_msg_set_netem.h"
 
+/*
+ * Is every value in `want` present, and equal, in `got`? Objects are
+ * compared key by key (extra keys in `got`, e.g. defaults the packer adds,
+ * are fine); arrays element by element; anything else with json_equal.
+ * Reports the first mismatch, prefixed by its path.
+ */
+static int json_subset(const json_t *want, const json_t *got, const char *path)
+{
+	char sub[256];
+
+	if (strcmp(path, "stats.p.t") == 0)
+		return 0;	/* jt_stats_packer stamps the send time */
+
+	if (json_is_object(want)) {
+		const char *key;
+		json_t *val;
+		if (!json_is_object(got)) {
+			fprintf(stderr, "error: %s: expected an object\n", path);
+			return -1;
+		}
+		json_object_foreach((json_t *)want, key, val) {
+			snprintf(sub, sizeof(sub), "%s.%s", path, key);
+			if (json_subset(val, json_object_get(got, key), sub))
+				return -1;
+		}
+		return 0;
+	}
+	if (json_is_array(want)) {
+		size_t i;
+		json_t *val;
+		if (!json_is_array(got) || json_array_size(got) != json_array_size(want)) {
+			fprintf(stderr, "error: %s: array length differs\n", path);
+			return -1;
+		}
+		json_array_foreach((json_t *)want, i, val) {
+			snprintf(sub, sizeof(sub), "%s[%zu]", path, i);
+			if (json_subset(val, json_array_get(got, i), sub))
+				return -1;
+		}
+		return 0;
+	}
+	if (!got || !json_equal(want, got)) {
+		char *w = json_dumps(want, JSON_ENCODE_ANY);
+		char *g = got ? json_dumps(got, JSON_ENCODE_ANY) : NULL;
+		fprintf(stderr, "error: %s: sent %s, got back %s\n", path, w, g ? g : "(missing)");
+		free(w);
+		free(g);
+		return -1;
+	}
+	return 0;
+}
+
 static int test_unpack_pack_unpack(int msg_id)
 {
 	json_error_t err;
@@ -63,6 +115,15 @@ static int test_unpack_pack_unpack(int msg_id)
 
 	if (!token) {
 		fprintf(stderr, "error on second load: %s\n", err.text);
+		return -1;
+	}
+
+	/* every field we sent must survive the round trip unchanged */
+	json_t *want = json_loads(test_msg, 0, NULL);
+	error = json_subset(want, token, msg_type->key);
+	json_decref(want);
+	if (error) {
+		json_decref(token);
 		return -1;
 	}
 	error = jt_msg_match_type(token, msg_id);
