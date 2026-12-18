@@ -36,6 +36,14 @@
 #include "webrtc_bridge.h"
 #endif
 
+/* Limits on client-supplied impairment and pcap settings. Comfortably
+ * above what the UI offers, low enough to keep the arithmetic and the
+ * websocket thread's post-trigger wait bounded. */
+#define NETEM_MAX_DELAY_MS 60000
+#define NETEM_MAX_LOSS 1000		/* 0.1% units, i.e. 100% */
+#define PCAP_MAX_DURATION_SEC 3600
+#define PCAP_MAX_POST_TRIGGER_SEC 60
+
 
 #define QUOTE(str) #str
 #define EXPAND_AND_QUOTE(str) QUOTE(str)
@@ -69,11 +77,27 @@ static int set_netem(void *data)
 	return 0;
 #else
 	struct jt_msg_netem_params *p1 = data;
+
+	if (!is_iface_allowed(p1->iface)) {
+		syslog(LOG_WARNING,
+		       "ignoring set_netem for iface [%s]: not in allowed list [%s]\n",
+		       p1->iface, get_allowed_ifaces());
+		return -1;
+	}
+	/* delay/jitter in ms, loss in 0.1% units (unpacker guarantees >= 0) */
+	if (p1->delay > NETEM_MAX_DELAY_MS || p1->jitter > NETEM_MAX_DELAY_MS ||
+	    p1->loss > NETEM_MAX_LOSS) {
+		syslog(LOG_WARNING,
+		       "ignoring set_netem: out of range delay=%d jitter=%d loss=%d\n",
+		       p1->delay, p1->jitter, p1->loss);
+		return -1;
+	}
+
 	struct netem_params p2 = {
 		.delay = p1->delay,
 		.jitter = p1->jitter,
 		.loss = p1->loss,
-		.rate = p1->rate < 0 ? 0 : (uint32_t)p1->rate,
+		.rate = (uint32_t)p1->rate,
 	};
 
 	netem_set_params(p1->iface, &p2);
@@ -435,6 +459,21 @@ static int set_pcap_config(void *data)
 #else
 	struct jt_msg_pcap_config *cfg = data;
 	struct pcap_buf_config buf_cfg;
+
+	/* Client input is untrusted. duration_sec is a divisor in the pcap
+	 * buffer, post_trigger_sec bounds a wait on the websocket thread,
+	 * and max_memory_mb is allocated up front. */
+	if (cfg->duration_sec == 0 || cfg->duration_sec > PCAP_MAX_DURATION_SEC ||
+	    cfg->pre_trigger_sec > cfg->duration_sec ||
+	    cfg->post_trigger_sec > PCAP_MAX_POST_TRIGGER_SEC ||
+	    cfg->max_memory_mb > PCAP_BUF_MAX_MEM_MB) {
+		syslog(LOG_WARNING,
+		       "ignoring pcap_config: out of range duration=%u pre=%u "
+		       "post=%u memory=%uMB\n",
+		       cfg->duration_sec, cfg->pre_trigger_sec,
+		       cfg->post_trigger_sec, cfg->max_memory_mb);
+		return -1;
+	}
 
 	/* Get current config as base */
 	if (pcap_buf_get_config(&buf_cfg) != 0) {
@@ -893,9 +932,11 @@ static int jt_msg_handler(char *in_unsafe, int len, const int *msg_type_arr)
 {
 	json_t *root;
 	json_error_t error;
-	void *data;
+	void *data = NULL;
 	const int *msg_type;
 	char in_safe[MAX_JSON_MSG_LEN];
+	char printable[MAX_JSON_MSG_LEN];
+	int err;
 
 	if (len <= 0) {
 		syslog(LOG_ERR, "error: message cannot have negative length");
@@ -918,68 +959,59 @@ static int jt_msg_handler(char *in_unsafe, int len, const int *msg_type_arr)
 		return -1;
 	}
 
-	// iterate over array of msg types using pointer arithmetic.
 	for (msg_type = msg_type_arr; *msg_type != JT_MSG_END; msg_type++) {
-		char printable[MAX_JSON_MSG_LEN];
-		int err;
-
-		// check if the message type matches.
-		err = jt_msg_match_type(root, *msg_type);
-		if (err) {
-			// type doesn't match, try the next.
-			continue;
-		}
-
-		// type matches, try to unpack it.
-		err = jt_messages[*msg_type].to_struct(root, &data);
-		json_decref(root);
-
-		if (err) {
-			// type matched, but unpack failed.
-			syslog(LOG_ERR, "[%s] type match, unpack failed.\n",
-			        jt_messages[*msg_type].key);
+		if (jt_msg_match_type(root, *msg_type) == 0)
 			break;
-		}
-
-		jt_messages[*msg_type].print(data, printable, sizeof(printable));
-		syslog(LOG_DEBUG, "MSG received: %s", printable);
-
-		switch (*msg_type) {
-		case JT_MSG_SELECT_IFACE_V1:
-			err = select_iface(data);
-			break;
-		case JT_MSG_SET_NETEM_V1:
-			err = set_netem(data);
-			break;
-		case JT_MSG_HELLO_V1:
-			syslog(LOG_INFO, "new session");
-			break;
-		case JT_MSG_PCAP_CONFIG_V1:
-			err = set_pcap_config(data);
-			break;
-		case JT_MSG_PCAP_TRIGGER_V1:
-			err = trigger_pcap(data);
-			break;
-		case JT_MSG_WEBRTC_OFFER_V1:
-			err = handle_webrtc_offer(data);
-			break;
-		case JT_MSG_WEBRTC_ICE_V1:
-			err = handle_webrtc_ice(data);
-			break;
-		case JT_MSG_WEBRTC_STOP_V1:
-			err = handle_webrtc_stop(data);
-			break;
-		default:
-			/* no way to get here, right? */
-			assert(0);
-		}
-		jt_messages[*msg_type].free(data);
-
-		return err;
 	}
-	syslog(LOG_WARNING, "message received and ignored: %s\n", in_safe);
+	if (*msg_type == JT_MSG_END) {
+		syslog(LOG_WARNING, "message received and ignored: %s\n", in_safe);
+		json_decref(root);
+		return -1;
+	}
+
+	err = jt_messages[*msg_type].to_struct(root, &data);
 	json_decref(root);
-	return -1;
+	if (err) {
+		syslog(LOG_ERR, "[%s] type match, unpack failed.\n",
+		       jt_messages[*msg_type].key);
+		return -1;
+	}
+
+	jt_messages[*msg_type].print(data, printable, sizeof(printable));
+	syslog(LOG_DEBUG, "MSG received: %s", printable);
+
+	switch (*msg_type) {
+	case JT_MSG_SELECT_IFACE_V1:
+		err = select_iface(data);
+		break;
+	case JT_MSG_SET_NETEM_V1:
+		err = set_netem(data);
+		break;
+	case JT_MSG_HELLO_V1:
+		syslog(LOG_INFO, "new session");
+		break;
+	case JT_MSG_PCAP_CONFIG_V1:
+		err = set_pcap_config(data);
+		break;
+	case JT_MSG_PCAP_TRIGGER_V1:
+		err = trigger_pcap(data);
+		break;
+	case JT_MSG_WEBRTC_OFFER_V1:
+		err = handle_webrtc_offer(data);
+		break;
+	case JT_MSG_WEBRTC_ICE_V1:
+		err = handle_webrtc_ice(data);
+		break;
+	case JT_MSG_WEBRTC_STOP_V1:
+		err = handle_webrtc_stop(data);
+		break;
+	default:
+		/* no way to get here, right? */
+		assert(0);
+	}
+	jt_messages[*msg_type].free(data);
+
+	return err;
 }
 
 /* handle messages received from client in server */

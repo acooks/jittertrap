@@ -170,4 +170,11 @@ static const struct jt_msg_type jt_messages[] =
 
 int jt_msg_match_type(json_t *root, int type_id);
 
+/*
+ * Read integer field `key` of a client-supplied object, requiring
+ * 0 <= value <= max. Returns 0 and sets *out on success, 1 if the key is
+ * absent (*out untouched), -1 if present but not an integer in range.
+ */
+int jt_msg_get_uint(json_t *obj, const char *key, json_int_t max, json_int_t *out);
+
 #endif

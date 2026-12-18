@@ -1,5 +1,5 @@
 #include <string.h>
-#include <assert.h>
+#include <limits.h>
 #include <jansson.h>
 
 #include "jt_message_types.h"
@@ -60,44 +60,32 @@ int jt_set_netem_unpacker(json_t *root, void **data)
 	json_t *params_token;
 	struct jt_msg_netem_params *params;
 
+	/* Client input is untrusted: reject anything malformed, never assert. */
 	params_token = json_object_get(root, "p");
-	assert(params_token);
-	assert(JSON_OBJECT == json_typeof(params_token));
-	assert(0 < json_object_size(params_token));
+	if (!json_is_object(params_token))
+		return -1;
 
 	params = malloc(sizeof(struct jt_msg_netem_params));
+	if (!params)
+		return -1;
 
 	json_t *token = json_object_get(params_token, "dev");
-	if (!json_is_string(token)) {
-		assert(0);
+	if (!json_is_string(token))
 		goto cleanup_unpack_fail;
-	}
 	snprintf(params->iface, MAX_IFACE_LEN, "%s", json_string_value(token));
 
-	token = json_object_get(params_token, "delay");
-	if (!json_is_integer(token)) {
+	json_int_t delay, jitter, loss, rate = 0;
+	if (jt_msg_get_uint(params_token, "delay", INT_MAX, &delay) ||
+	    jt_msg_get_uint(params_token, "jitter", INT_MAX, &jitter) ||
+	    jt_msg_get_uint(params_token, "loss", INT_MAX, &loss) ||
+	    /* 'rate' is optional: older clients omit it, meaning no limit */
+	    jt_msg_get_uint(params_token, "rate", INT_MAX, &rate) < 0)
 		goto cleanup_unpack_fail;
-	}
-	params->delay = json_integer_value(token);
 
-	token = json_object_get(params_token, "jitter");
-	if (!json_is_integer(token)) {
-		goto cleanup_unpack_fail;
-	}
-	params->jitter = json_integer_value(token);
-
-	token = json_object_get(params_token, "loss");
-	if (!json_is_integer(token)) {
-		goto cleanup_unpack_fail;
-	}
-	params->loss = json_integer_value(token);
-
-	/* 'rate' is optional; older clients omit it and the server treats
-	 * the missing field as "no rate limit" (0). */
-	token = json_object_get(params_token, "rate");
-	params->rate = (token && json_is_integer(token))
-	                   ? json_integer_value(token)
-	                   : 0;
+	params->delay = delay;
+	params->jitter = jitter;
+	params->loss = loss;
+	params->rate = rate;
 
 	*data = params;
 	json_object_clear(params_token);
