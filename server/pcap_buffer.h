@@ -99,8 +99,8 @@ int pcap_buf_disable(void);
 
 /*
  * Store a packet in the ring buffer.
- * Called from the packet capture thread - must be fast!
- * Uses spinlock for minimal latency.
+ * Called from the packet capture thread - must be fast! Never waits for
+ * file writes or (re)allocation, only for other threads' brief accesses.
  *
  * If memory limit is reached, oldest packets are dropped.
  * If state is not RECORDING or TRIGGERED, packet is ignored.
@@ -136,7 +136,8 @@ int pcap_buf_post_trigger_complete(void);
 
 /*
  * Update buffer configuration.
- * Some changes may require reinitializing the buffer.
+ * A new max_memory_bytes reallocates the buffer, dropping the packets in it;
+ * the recording state is kept. datalink_type is ignored (see pcap_buf_reset).
  *
  * Returns 0 on success, -1 on failure.
  */
@@ -160,15 +161,10 @@ int pcap_buf_get_stats(struct pcap_buf_stats *stats);
 pcap_buf_state_t pcap_buf_get_state(void);
 
 /*
- * Clear all packets from buffer without changing state.
- * Useful when switching interfaces.
+ * Drop all packets and set the datalink type of the packets to come,
+ * without changing state. Called when the capture interface changes.
  */
-void pcap_buf_clear(void);
-
-/*
- * Set the datalink type (called when interface changes).
- */
-void pcap_buf_set_datalink(int dlt);
+void pcap_buf_reset(int dlt);
 
 /* Memory management helpers */
 

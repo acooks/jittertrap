@@ -129,8 +129,7 @@ static void pcap_store_cb(const struct pcap_pkthdr *hdr, const uint8_t *data)
 /* Callback for interface/datalink changes */
 static void pcap_iface_cb(int dlt)
 {
-	pcap_buf_set_datalink(dlt);
-	pcap_buf_clear();
+	pcap_buf_reset(dlt);
 }
 
 #ifdef ENABLE_WEBRTC_PLAYBACK

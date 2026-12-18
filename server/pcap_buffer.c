@@ -1,8 +1,24 @@
 /*
  * pcap_buffer.c - Rolling packet capture buffer implementation
  *
- * Uses a ring buffer with contiguous memory pool for efficient packet storage.
- * Spinlock protects the hot-path packet store, mutex for config/file operations.
+ * Packets are kept in arrival order: an entry ring indexes a data pool that
+ * is written as a byte ring (see reserve_data_unlocked()).
+ *
+ * Two locks, taken in this order:
+ *   cfg_lock - serialises config, state and storage changes, and file
+ *              writing. The capture thread never takes it.
+ *   pkt_lock - held briefly, by the capture thread and by every write.
+ * Both are static so that re-initialising the buffer never touches a lock
+ * another thread is holding or waiting on.
+ *
+ * Writes take both locks, except the capture thread's (stored packets,
+ * indices, counters and datalink_type), which take pkt_lock only. So
+ * pkt_lock alone reads anything, and cfg_lock alone reads anything else.
+ *
+ * While the state is WRITING, store_packet stores nothing, so write_file
+ * reads packets with cfg_lock alone. pcap_buf_reset() may still reset the
+ * indices meanwhile, but write_file works from its own copy of them, and
+ * the pool's bytes stay put.
  */
 
 #ifndef _GNU_SOURCE
@@ -15,7 +31,6 @@
 #include <sys/stat.h>
 #include <sys/sysinfo.h>
 #include <time.h>
-#include <assert.h>
 
 #include "pcap_buffer.h"
 
@@ -32,15 +47,12 @@ struct pcap_buffer {
 	uint8_t *data_pool;
 	uint32_t data_pool_size;
 	uint32_t data_write_pos;     /* Next write position in data pool */
-
-	/* Synchronization */
-	pthread_spinlock_t fast_lock;   /* For packet store (hot path) */
-	pthread_mutex_t mutex;          /* For config/file operations */
+	uint32_t data_used;          /* Bytes of live packet data */
 
 	/* State and configuration */
 	pcap_buf_state_t state;
 	struct pcap_buf_config config;
-	struct pcap_buf_stats stats;
+	uint64_t dropped_packets;    /* Evicted or too large, since reset */
 
 	/* Trigger state */
 	struct timeval trigger_time;
@@ -51,14 +63,19 @@ struct pcap_buffer {
 	int initialized;
 };
 
+/* Allocations that init, destroy and resize swap in and out of buf */
+struct pcap_storage {
+	struct pcap_buf_entry *entries;
+	uint32_t entry_capacity;
+	uint8_t *data_pool;
+	uint32_t data_pool_size;
+};
+
 /* Global buffer instance */
 static struct pcap_buffer buf = { 0 };
+static pthread_mutex_t cfg_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t pkt_lock = PTHREAD_MUTEX_INITIALIZER;
 
-/* Forward declarations */
-static void evict_oldest_packet_unlocked(void);
-static void expire_old_packets_unlocked(struct timeval now);
-static int store_packet_unlocked(const struct pcap_pkthdr *hdr,
-                                 const uint8_t *data);
 static struct timeval tv_add_sec(struct timeval tv, uint32_t sec);
 static int tv_cmp(struct timeval a, struct timeval b);
 
@@ -160,110 +177,152 @@ int pcap_buf_ensure_directory(void)
 	return 0;
 }
 
+static void free_storage(struct pcap_storage *s)
+{
+	free(s->entries);
+	free(s->data_pool);
+	s->entries = NULL;
+	s->data_pool = NULL;
+}
+
+/*
+ * Allocate the entry ring and data pool for max_memory_bytes into s.
+ */
+static int alloc_storage(struct pcap_storage *s, uint32_t max_memory_bytes)
+{
+	uint64_t entry_mem;
+
+	/* Assume minimum 64 bytes per packet for entry count calculation */
+	s->entry_capacity = max_memory_bytes / 64;
+	if (s->entry_capacity < 1000)
+		s->entry_capacity = 1000;
+
+	entry_mem = (uint64_t)s->entry_capacity * sizeof(struct pcap_buf_entry);
+	if (entry_mem >= max_memory_bytes) {
+		fprintf(stderr, "pcap_buffer: max_memory too small\n");
+		return -1;
+	}
+
+	/* The data pool gets the memory left after the entry array */
+	s->data_pool_size = max_memory_bytes - entry_mem;
+	s->entries = calloc(s->entry_capacity, sizeof(struct pcap_buf_entry));
+	s->data_pool = malloc(s->data_pool_size);
+	if (!s->entries || !s->data_pool) {
+		fprintf(stderr, "pcap_buffer: failed to allocate %u bytes\n",
+		        max_memory_bytes);
+		free_storage(s);
+		return -1;
+	}
+	return 0;
+}
+
+/* Forget every stored packet. Caller holds pkt_lock. */
+static void reset_contents_unlocked(void)
+{
+	buf.entry_count = 0;
+	buf.write_idx = 0;
+	buf.read_idx = 0;
+	buf.data_write_pos = 0;
+	buf.data_used = 0;
+	buf.dropped_packets = 0;
+}
+
+/*
+ * Exchange buf's storage with s's and empty buf. s gets the old storage,
+ * for the caller to free once the locks are dropped. Caller holds both locks.
+ */
+static void swap_storage_unlocked(struct pcap_storage *s)
+{
+	struct pcap_storage old = {
+		.entries = buf.entries,
+		.entry_capacity = buf.entry_capacity,
+		.data_pool = buf.data_pool,
+		.data_pool_size = buf.data_pool_size,
+	};
+
+	buf.entries = s->entries;
+	buf.entry_capacity = s->entry_capacity;
+	buf.data_pool = s->data_pool;
+	buf.data_pool_size = s->data_pool_size;
+	*s = old;
+	reset_contents_unlocked();
+}
+
+static void lock_both(void)
+{
+	pthread_mutex_lock(&cfg_lock);
+	pthread_mutex_lock(&pkt_lock);
+}
+
+static void unlock_both(void)
+{
+	pthread_mutex_unlock(&pkt_lock);
+	pthread_mutex_unlock(&cfg_lock);
+}
+
+/* Caller holds cfg_lock, so state writes take both locks */
+static void set_state(pcap_buf_state_t state)
+{
+	pthread_mutex_lock(&pkt_lock);
+	buf.state = state;
+	pthread_mutex_unlock(&pkt_lock);
+}
+
 /*
  * Initialize the pcap buffer
  */
 int pcap_buf_init(struct pcap_buf_config *config)
 {
-	uint32_t entry_mem;
-	uint32_t data_mem;
-	uint64_t available;
-	uint32_t max_mem;
+	struct pcap_buf_config cfg;
+	struct pcap_storage s = { 0 };
+	uint32_t entry_capacity;
 
 	/* duration_sec is a divisor; the trigger window must fit in it */
 	if (config && (config->duration_sec == 0 ||
 	               config->pre_trigger_sec > config->duration_sec))
 		return -1;
 
-	if (buf.initialized) {
-		/* Already initialized - destroy first */
-		pcap_buf_destroy();
-	}
-
-	memset(&buf, 0, sizeof(buf));
-
-	/* Initialize locks */
-	if (pthread_spin_init(&buf.fast_lock, PTHREAD_PROCESS_PRIVATE) != 0) {
-		fprintf(stderr, "pcap_buffer: failed to init spinlock\n");
-		return -1;
-	}
-
-	if (pthread_mutex_init(&buf.mutex, NULL) != 0) {
-		pthread_spin_destroy(&buf.fast_lock);
-		fprintf(stderr, "pcap_buffer: failed to init mutex\n");
-		return -1;
-	}
-
-	/* Set configuration with defaults */
 	if (config) {
-		buf.config = *config;
+		cfg = *config;
 	} else {
-		/* Use defaults */
-		available = pcap_buf_get_available_memory();
-		max_mem = (uint32_t)(available / 10); /* 10% of available */
+		/* Defaults: 10% of available memory, clamped */
+		uint64_t max_mem = pcap_buf_get_available_memory() / 10;
 
-		/* Clamp to reasonable range */
 		if (max_mem < PCAP_BUF_MIN_MEM_MB * 1024 * 1024)
 			max_mem = PCAP_BUF_MIN_MEM_MB * 1024 * 1024;
 		if (max_mem > PCAP_BUF_DEFAULT_MAX_MEM_MB * 1024 * 1024)
 			max_mem = PCAP_BUF_DEFAULT_MAX_MEM_MB * 1024 * 1024;
 
-		buf.config.max_memory_bytes = max_mem;
-		buf.config.duration_sec = PCAP_BUF_DEFAULT_DURATION_SEC;
-		buf.config.pre_trigger_sec = PCAP_BUF_DEFAULT_PRE_TRIGGER;
-		buf.config.post_trigger_sec = PCAP_BUF_DEFAULT_POST_TRIGGER;
-		buf.config.datalink_type = DLT_EN10MB;
-		buf.config.snaplen = BUFSIZ;
+		cfg.max_memory_bytes = max_mem;
+		cfg.duration_sec = PCAP_BUF_DEFAULT_DURATION_SEC;
+		cfg.pre_trigger_sec = PCAP_BUF_DEFAULT_PRE_TRIGGER;
+		cfg.post_trigger_sec = PCAP_BUF_DEFAULT_POST_TRIGGER;
+		cfg.datalink_type = DLT_EN10MB;
+		cfg.snaplen = BUFSIZ;
 	}
 
-	/* Allocate entry array - estimate max packets */
-	/* Assume minimum 64 bytes per packet for entry count calculation */
-	buf.entry_capacity = buf.config.max_memory_bytes / 64;
-	if (buf.entry_capacity < 1000)
-		buf.entry_capacity = 1000;
+	if (alloc_storage(&s, cfg.max_memory_bytes) != 0)
+		return -1;
+	entry_capacity = s.entry_capacity;
 
-	entry_mem = buf.entry_capacity * sizeof(struct pcap_buf_entry);
-	buf.entries = calloc(buf.entry_capacity, sizeof(struct pcap_buf_entry));
-	if (!buf.entries) {
-		fprintf(stderr, "pcap_buffer: failed to allocate entry array\n");
-		goto cleanup;
-	}
+	lock_both();
+	swap_storage_unlocked(&s);
+	buf.config = cfg;
+	buf.state = PCAP_BUF_STATE_DISABLED;
+	buf.initialized = 1;
+	unlock_both();
 
-	/* Allocate data pool - remaining memory after entry array */
-	if (entry_mem >= buf.config.max_memory_bytes) {
-		fprintf(stderr, "pcap_buffer: max_memory too small\n");
-		goto cleanup;
-	}
-
-	data_mem = buf.config.max_memory_bytes - entry_mem;
-	buf.data_pool = malloc(data_mem);
-	if (!buf.data_pool) {
-		fprintf(stderr, "pcap_buffer: failed to allocate data pool\n");
-		goto cleanup;
-	}
-	buf.data_pool_size = data_mem;
+	/* A previous buffer, if this re-initialised one */
+	free_storage(&s);
 
 	/* Ensure output directory exists */
 	pcap_buf_ensure_directory();
 
-	buf.state = PCAP_BUF_STATE_DISABLED;
-	buf.initialized = 1;
-
 	fprintf(stderr, "pcap_buffer: initialized with %u MB max memory, "
 	        "%u entry capacity\n",
-	        buf.config.max_memory_bytes / (1024 * 1024),
-	        buf.entry_capacity);
+	        cfg.max_memory_bytes / (1024 * 1024), entry_capacity);
 
 	return 0;
-
-cleanup:
-	if (buf.entries) {
-		free(buf.entries);
-		buf.entries = NULL;
-	}
-	pthread_mutex_destroy(&buf.mutex);
-	pthread_spin_destroy(&buf.fast_lock);
-	return -1;
 }
 
 /*
@@ -271,29 +330,32 @@ cleanup:
  */
 void pcap_buf_destroy(void)
 {
-	if (!buf.initialized)
-		return;
+	struct pcap_storage s = { 0 };
 
-	pthread_mutex_lock(&buf.mutex);
-	pthread_spin_lock(&buf.fast_lock);
-
-	if (buf.entries) {
-		free(buf.entries);
-		buf.entries = NULL;
-	}
-
-	if (buf.data_pool) {
-		free(buf.data_pool);
-		buf.data_pool = NULL;
-	}
-
+	lock_both();
+	swap_storage_unlocked(&s);
+	buf.state = PCAP_BUF_STATE_DISABLED;
 	buf.initialized = 0;
+	unlock_both();
 
-	pthread_spin_unlock(&buf.fast_lock);
-	pthread_mutex_unlock(&buf.mutex);
+	free_storage(&s);
+}
 
-	pthread_spin_destroy(&buf.fast_lock);
-	pthread_mutex_destroy(&buf.mutex);
+/* Move between DISABLED and RECORDING; other states are left alone */
+static int set_recording(int on)
+{
+	int err = -1;
+
+	pthread_mutex_lock(&cfg_lock);
+	if (buf.initialized) {
+		if (!on)
+			set_state(PCAP_BUF_STATE_DISABLED);
+		else if (buf.state == PCAP_BUF_STATE_DISABLED)
+			set_state(PCAP_BUF_STATE_RECORDING);
+		err = 0;
+	}
+	pthread_mutex_unlock(&cfg_lock);
+	return err;
 }
 
 /*
@@ -301,16 +363,7 @@ void pcap_buf_destroy(void)
  */
 int pcap_buf_enable(void)
 {
-	if (!buf.initialized)
-		return -1;
-
-	pthread_mutex_lock(&buf.mutex);
-	if (buf.state == PCAP_BUF_STATE_DISABLED) {
-		buf.state = PCAP_BUF_STATE_RECORDING;
-	}
-	pthread_mutex_unlock(&buf.mutex);
-
-	return 0;
+	return set_recording(1);
 }
 
 /*
@@ -318,49 +371,19 @@ int pcap_buf_enable(void)
  */
 int pcap_buf_disable(void)
 {
-	if (!buf.initialized)
-		return -1;
-
-	pthread_mutex_lock(&buf.mutex);
-	buf.state = PCAP_BUF_STATE_DISABLED;
-	pthread_mutex_unlock(&buf.mutex);
-
-	return 0;
+	return set_recording(0);
 }
 
 /*
- * Clear all packets from buffer
+ * Drop all packets and record the datalink type of the packets to come.
+ * Called on the capture thread, so not under cfg_lock.
  */
-void pcap_buf_clear(void)
+void pcap_buf_reset(int dlt)
 {
-	if (!buf.initialized)
-		return;
-
-	pthread_spin_lock(&buf.fast_lock);
-
-	buf.entry_count = 0;
-	buf.write_idx = 0;
-	buf.read_idx = 0;
-	buf.data_write_pos = 0;
-
-	buf.stats.total_packets = 0;
-	buf.stats.total_bytes = 0;
-	buf.stats.dropped_packets = 0;
-	buf.stats.oldest_ts_sec = 0;
-	buf.stats.newest_ts_sec = 0;
-	buf.stats.current_memory = 0;
-
-	pthread_spin_unlock(&buf.fast_lock);
-}
-
-/*
- * Set datalink type
- */
-void pcap_buf_set_datalink(int dlt)
-{
-	pthread_mutex_lock(&buf.mutex);
+	pthread_mutex_lock(&pkt_lock);
+	reset_contents_unlocked();
 	buf.config.datalink_type = dlt;
-	pthread_mutex_unlock(&buf.mutex);
+	pthread_mutex_unlock(&pkt_lock);
 }
 
 /*
@@ -403,32 +426,19 @@ static struct timeval tv_sub_sec(struct timeval tv, uint32_t sec)
 	return tv;
 }
 
-/*
- * Evict the oldest packet from the buffer (unlocked)
- */
-static void evict_oldest_packet_unlocked(void)
+/* Remove the oldest packet (caller holds pkt_lock, entry_count > 0) */
+static void drop_oldest_unlocked(void)
 {
-	struct pcap_buf_entry *entry;
-
-	if (buf.entry_count == 0)
-		return;
-
-	entry = &buf.entries[buf.read_idx];
-
-	/* Update stats */
-	buf.stats.total_packets--;
-	buf.stats.total_bytes -= entry->caplen;
-	buf.stats.current_memory -= entry->caplen;
-	buf.stats.dropped_packets++;
-
-	/* Advance read index */
+	buf.data_used -= buf.entries[buf.read_idx].caplen;
 	buf.read_idx = (buf.read_idx + 1) % buf.entry_capacity;
 	buf.entry_count--;
+}
 
-	/* Update oldest timestamp */
-	if (buf.entry_count > 0) {
-		buf.stats.oldest_ts_sec = buf.entries[buf.read_idx].ts.tv_sec;
-	}
+/* Remove the oldest packet to make room, counting it as dropped */
+static void evict_oldest_packet_unlocked(void)
+{
+	buf.dropped_packets++;
+	drop_oldest_unlocked();
 }
 
 /*
@@ -436,28 +446,49 @@ static void evict_oldest_packet_unlocked(void)
  */
 static void expire_old_packets_unlocked(struct timeval now)
 {
-	struct timeval cutoff;
-	struct pcap_buf_entry *entry;
+	struct timeval cutoff = tv_sub_sec(now, buf.config.duration_sec);
 
-	cutoff = tv_sub_sec(now, buf.config.duration_sec);
+	while (buf.entry_count > 0 &&
+	       tv_cmp(buf.entries[buf.read_idx].ts, cutoff) < 0)
+		drop_oldest_unlocked();
+}
 
-	while (buf.entry_count > 0) {
-		entry = &buf.entries[buf.read_idx];
-		if (tv_cmp(entry->ts, cutoff) >= 0)
-			break;
+/*
+ * Make room for len (<= data_pool_size) bytes of packet data, evicting the
+ * oldest packets as needed, and return the offset to write them at.
+ *
+ * Data is written in arrival order, so live data starts at the oldest
+ * entry's offset and ends at data_write_pos. When the end of the pool has no
+ * room, writing wraps to offset 0 and the unused tail is skipped; until the
+ * packets before the wrap are evicted, the free space is the gap between
+ * data_write_pos and the oldest entry.
+ */
+static uint32_t reserve_data_unlocked(uint32_t len)
+{
+	for (;;) {
+		uint32_t pos = buf.data_write_pos;
+		uint32_t oldest;
+		int wrapped;
 
-		/* This packet is too old, evict it */
-		buf.stats.total_packets--;
-		buf.stats.total_bytes -= entry->caplen;
-		buf.stats.current_memory -= entry->caplen;
+		if (buf.entry_count == 0)
+			return 0;
 
-		buf.read_idx = (buf.read_idx + 1) % buf.entry_capacity;
-		buf.entry_count--;
-	}
+		oldest = buf.entries[buf.read_idx].data_offset;
+		/* pos == oldest: the pool is full, unless all live packets
+		 * are empty */
+		wrapped = pos < oldest ||
+		          (pos == oldest && buf.data_used > 0);
 
-	/* Update oldest timestamp */
-	if (buf.entry_count > 0) {
-		buf.stats.oldest_ts_sec = buf.entries[buf.read_idx].ts.tv_sec;
+		if (wrapped) {
+			if (oldest - pos >= len)
+				return pos;
+		} else if (buf.data_pool_size - pos >= len) {
+			return pos;
+		} else if (oldest >= len) {
+			return 0;
+		}
+
+		evict_oldest_packet_unlocked();
 	}
 }
 
@@ -468,132 +499,69 @@ static int store_packet_unlocked(const struct pcap_pkthdr *hdr,
                                  const uint8_t *data)
 {
 	struct pcap_buf_entry *entry;
-	uint32_t required_space;
-	uint32_t available_space;
 
-	/* Check if we have entry capacity */
-	if (buf.entry_count >= buf.entry_capacity) {
-		/* Evict oldest to make room */
-		evict_oldest_packet_unlocked();
-	}
-
-	/* Calculate required data space */
-	required_space = hdr->caplen;
-
-	/* Check data pool space - use simple linear allocation
-	 * When write_pos wraps or runs out of space, evict old packets */
-	available_space = buf.data_pool_size - buf.data_write_pos;
-
-	while (available_space < required_space && buf.entry_count > 0) {
-		/* Not enough contiguous space, evict oldest packets */
-		evict_oldest_packet_unlocked();
-
-		/* If we've evicted all packets, reset write position */
-		if (buf.entry_count == 0) {
-			buf.data_write_pos = 0;
-			available_space = buf.data_pool_size;
-		} else {
-			/* Recalculate available space based on oldest packet */
-			/* For simplicity, just wrap around */
-			buf.data_write_pos = 0;
-			available_space = buf.data_pool_size;
-		}
-	}
-
-	if (required_space > buf.data_pool_size) {
+	if (hdr->caplen > buf.data_pool_size) {
 		/* Packet too large for data pool */
-		buf.stats.dropped_packets++;
+		buf.dropped_packets++;
 		return -1;
 	}
+
+	if (buf.entry_count == buf.entry_capacity)
+		evict_oldest_packet_unlocked();
 
 	/* Store the packet */
 	entry = &buf.entries[buf.write_idx];
 	entry->ts = hdr->ts;
 	entry->caplen = hdr->caplen;
 	entry->len = hdr->len;
-	entry->data_offset = buf.data_write_pos;
+	entry->data_offset = reserve_data_unlocked(hdr->caplen);
 
-	memcpy(buf.data_pool + buf.data_write_pos, data, hdr->caplen);
+	memcpy(buf.data_pool + entry->data_offset, data, hdr->caplen);
 
 	/* Update positions and counts */
-	buf.data_write_pos += hdr->caplen;
+	buf.data_write_pos = entry->data_offset + hdr->caplen;
 	buf.write_idx = (buf.write_idx + 1) % buf.entry_capacity;
 	buf.entry_count++;
 
-	/* Update stats */
-	buf.stats.total_packets++;
-	buf.stats.total_bytes += hdr->caplen;
-	buf.stats.current_memory += hdr->caplen;
-	buf.stats.newest_ts_sec = hdr->ts.tv_sec;
-
-	if (buf.stats.oldest_ts_sec == 0) {
-		buf.stats.oldest_ts_sec = hdr->ts.tv_sec;
-	}
+	buf.data_used += hdr->caplen;
 
 	return 0;
 }
 
 /*
  * Store a packet in the ring buffer (public API)
- * This is the hot path - uses spinlock for minimal latency
+ * This is the hot path: it only ever waits for pkt_lock's short sections.
  */
 int pcap_buf_store_packet(const struct pcap_pkthdr *hdr,
                           const uint8_t *data)
 {
 	int result = 0;
-	struct timeval now;
-
-	if (!buf.initialized)
-		return -1;
 
 	/* Reject NULL pointers */
 	if (!hdr || (!data && hdr->caplen > 0))
 		return -1;
 
-	pthread_spin_lock(&buf.fast_lock);
+	pthread_mutex_lock(&pkt_lock);
+
+	if (!buf.initialized) {
+		pthread_mutex_unlock(&pkt_lock);
+		return -1;
+	}
 
 	/* Check state */
 	if (buf.state != PCAP_BUF_STATE_RECORDING &&
 	    buf.state != PCAP_BUF_STATE_TRIGGERED) {
-		pthread_spin_unlock(&buf.fast_lock);
+		pthread_mutex_unlock(&pkt_lock);
 		return 0;
 	}
 
-	/* Get current time for expiration */
-	now = hdr->ts;
-
 	/* Expire old packets based on duration */
-	expire_old_packets_unlocked(now);
-
-	/* Evict packets if memory limit reached */
-	while (buf.stats.current_memory + hdr->caplen >
-	       buf.config.max_memory_bytes && buf.entry_count > 0) {
-		evict_oldest_packet_unlocked();
-	}
+	expire_old_packets_unlocked(hdr->ts);
 
 	/* Store the packet */
 	result = store_packet_unlocked(hdr, data);
 
-	/* Check if post-trigger recording is complete */
-	if (buf.state == PCAP_BUF_STATE_TRIGGERED &&
-	    buf.config.post_trigger_sec > 0) {
-		if (tv_cmp(now, buf.post_trigger_deadline) >= 0) {
-			/* Post-trigger period complete - stay triggered
-			 * until file is written */
-		}
-	}
-
-	/* Update buffer fullness percentage */
-	if (buf.stats.newest_ts_sec > 0 && buf.stats.oldest_ts_sec > 0) {
-		uint32_t actual_duration = buf.stats.newest_ts_sec -
-		                           buf.stats.oldest_ts_sec;
-		buf.stats.buffer_percent = (actual_duration * 100) /
-		                           buf.config.duration_sec;
-		if (buf.stats.buffer_percent > 100)
-			buf.stats.buffer_percent = 100;
-	}
-
-	pthread_spin_unlock(&buf.fast_lock);
+	pthread_mutex_unlock(&pkt_lock);
 
 	return result;
 }
@@ -603,33 +571,27 @@ int pcap_buf_store_packet(const struct pcap_pkthdr *hdr,
  */
 int pcap_buf_trigger(const char *trigger_reason)
 {
-	if (!buf.initialized)
-		return -1;
+	char reason[PCAP_BUF_TRIGGER_REASON_LEN];
 
-	pthread_mutex_lock(&buf.mutex);
+	snprintf(reason, sizeof(reason), "%s",
+	         trigger_reason ? trigger_reason : "Manual trigger");
 
-	if (buf.state != PCAP_BUF_STATE_RECORDING) {
-		pthread_mutex_unlock(&buf.mutex);
+	lock_both();
+
+	if (!buf.initialized || buf.state != PCAP_BUF_STATE_RECORDING) {
+		unlock_both();
 		return -1;
 	}
 
 	gettimeofday(&buf.trigger_time, NULL);
 	buf.post_trigger_deadline = tv_add_sec(buf.trigger_time,
 	                                       buf.config.post_trigger_sec);
-
-	if (trigger_reason) {
-		snprintf(buf.trigger_reason, sizeof(buf.trigger_reason),
-		         "%s", trigger_reason);
-	} else {
-		snprintf(buf.trigger_reason, sizeof(buf.trigger_reason),
-		         "Manual trigger");
-	}
-
+	memcpy(buf.trigger_reason, reason, sizeof(reason));
 	buf.state = PCAP_BUF_STATE_TRIGGERED;
 
-	pthread_mutex_unlock(&buf.mutex);
+	unlock_both();
 
-	fprintf(stderr, "pcap_buffer: triggered - %s\n", buf.trigger_reason);
+	fprintf(stderr, "pcap_buffer: triggered - %s\n", reason);
 
 	return 0;
 }
@@ -640,32 +602,24 @@ int pcap_buf_trigger(const char *trigger_reason)
 int pcap_buf_post_trigger_complete(void)
 {
 	struct timeval now;
-	int complete = 0;
+	int complete = 1;
 
-	if (!buf.initialized)
-		return 1;
+	pthread_mutex_lock(&pkt_lock);
 
-	pthread_spin_lock(&buf.fast_lock);
-
-	if (buf.state != PCAP_BUF_STATE_TRIGGERED) {
-		pthread_spin_unlock(&buf.fast_lock);
-		return 1;
+	if (buf.initialized && buf.state == PCAP_BUF_STATE_TRIGGERED) {
+		gettimeofday(&now, NULL);
+		complete = buf.config.post_trigger_sec == 0 ||
+		           tv_cmp(now, buf.post_trigger_deadline) >= 0;
 	}
 
-	gettimeofday(&now, NULL);
-
-	if (buf.config.post_trigger_sec == 0 ||
-	    tv_cmp(now, buf.post_trigger_deadline) >= 0) {
-		complete = 1;
-	}
-
-	pthread_spin_unlock(&buf.fast_lock);
+	pthread_mutex_unlock(&pkt_lock);
 
 	return complete;
 }
 
 /*
- * Write buffered packets to a pcap file
+ * Write buffered packets to a pcap file. Packets are read without pkt_lock
+ * (see the top of this file), so capture carries on during the write.
  */
 int pcap_buf_write_file(struct pcap_buf_trigger_result *result)
 {
@@ -674,21 +628,27 @@ int pcap_buf_write_file(struct pcap_buf_trigger_result *result)
 	struct timeval start_time, end_time;
 	uint32_t idx, count;
 	uint32_t packets_written = 0;
+	int datalink_type;
 	struct stat st;
 
-	if (!buf.initialized || !result)
+	if (!result)
 		return -1;
 
 	memset(result, 0, sizeof(*result));
 
-	pthread_mutex_lock(&buf.mutex);
+	lock_both();
 
-	if (buf.state != PCAP_BUF_STATE_TRIGGERED) {
-		pthread_mutex_unlock(&buf.mutex);
+	if (!buf.initialized || buf.state != PCAP_BUF_STATE_TRIGGERED) {
+		unlock_both();
 		return -1;
 	}
 
 	buf.state = PCAP_BUF_STATE_WRITING;
+	idx = buf.read_idx;
+	count = buf.entry_count;
+	datalink_type = buf.config.datalink_type;
+
+	pthread_mutex_unlock(&pkt_lock);
 
 	/* Calculate time window */
 	start_time = tv_sub_sec(buf.trigger_time, buf.config.pre_trigger_sec);
@@ -700,12 +660,10 @@ int pcap_buf_write_file(struct pcap_buf_trigger_result *result)
 	         (long)buf.trigger_time.tv_sec);
 
 	/* Open pcap for writing */
-	pd = pcap_open_dead(buf.config.datalink_type, buf.config.snaplen);
+	pd = pcap_open_dead(datalink_type, buf.config.snaplen);
 	if (!pd) {
 		fprintf(stderr, "pcap_buffer: pcap_open_dead failed\n");
-		buf.state = PCAP_BUF_STATE_RECORDING;
-		pthread_mutex_unlock(&buf.mutex);
-		return -1;
+		goto fail;
 	}
 
 	dumper = pcap_dump_open(pd, result->filepath);
@@ -713,17 +671,8 @@ int pcap_buf_write_file(struct pcap_buf_trigger_result *result)
 		fprintf(stderr, "pcap_buffer: pcap_dump_open failed: %s\n",
 		        pcap_geterr(pd));
 		pcap_close(pd);
-		buf.state = PCAP_BUF_STATE_RECORDING;
-		pthread_mutex_unlock(&buf.mutex);
-		return -1;
+		goto fail;
 	}
-
-	/* Lock spinlock to safely iterate buffer */
-	pthread_spin_lock(&buf.fast_lock);
-
-	/* Iterate through ring buffer */
-	idx = buf.read_idx;
-	count = buf.entry_count;
 
 	for (uint32_t i = 0; i < count; i++) {
 		struct pcap_buf_entry *entry = &buf.entries[idx];
@@ -745,8 +694,6 @@ int pcap_buf_write_file(struct pcap_buf_trigger_result *result)
 		idx = (idx + 1) % buf.entry_capacity;
 	}
 
-	pthread_spin_unlock(&buf.fast_lock);
-
 	/* Close pcap file */
 	pcap_dump_close(dumper);
 	pcap_close(pd);
@@ -766,50 +713,63 @@ int pcap_buf_write_file(struct pcap_buf_trigger_result *result)
 	        (unsigned long)result->file_size);
 
 	/* Return to recording state */
-	buf.state = PCAP_BUF_STATE_RECORDING;
-
-	pthread_mutex_unlock(&buf.mutex);
-
+	set_state(PCAP_BUF_STATE_RECORDING);
+	pthread_mutex_unlock(&cfg_lock);
 	return 0;
+
+fail:
+	set_state(PCAP_BUF_STATE_RECORDING);
+	pthread_mutex_unlock(&cfg_lock);
+	return -1;
 }
 
 /*
- * Update buffer configuration
+ * Update buffer configuration. A new max_memory_bytes reallocates the
+ * buffer, which empties it; recording state is kept. datalink_type is
+ * ignored: it belongs to the packets, and only pcap_buf_reset() changes it.
  */
 int pcap_buf_set_config(struct pcap_buf_config *config)
 {
-	if (!buf.initialized || !config || config->duration_sec == 0 ||
+	struct pcap_storage s = { 0 };
+	int resize;
+
+	if (!config || config->duration_sec == 0 ||
 	    config->pre_trigger_sec > config->duration_sec)
 		return -1;
 
-	pthread_mutex_lock(&buf.mutex);
+	pthread_mutex_lock(&cfg_lock);
 
-	/* Update configuration - note: max_memory change requires reinit */
+	if (!buf.initialized) {
+		pthread_mutex_unlock(&cfg_lock);
+		return -1;
+	}
+
+	resize = config->max_memory_bytes != 0 &&
+	         config->max_memory_bytes != buf.config.max_memory_bytes;
+	if (resize && alloc_storage(&s, config->max_memory_bytes) != 0) {
+		pthread_mutex_unlock(&cfg_lock);
+		return -1;
+	}
+
+	pthread_mutex_lock(&pkt_lock);
+
 	buf.config.duration_sec = config->duration_sec;
 	buf.config.pre_trigger_sec = config->pre_trigger_sec;
 	buf.config.post_trigger_sec = config->post_trigger_sec;
-
-	if (config->datalink_type != 0) {
-		buf.config.datalink_type = config->datalink_type;
-	}
 
 	if (config->snaplen != 0) {
 		buf.config.snaplen = config->snaplen;
 	}
 
-	/* If max_memory changed significantly, reinitialize */
-	if (config->max_memory_bytes != 0 &&
-	    config->max_memory_bytes != buf.config.max_memory_bytes) {
-		struct pcap_buf_config new_config = buf.config;
-		new_config.max_memory_bytes = config->max_memory_bytes;
-		pthread_mutex_unlock(&buf.mutex);
-
-		/* Reinitialize with new memory size */
-		pcap_buf_destroy();
-		return pcap_buf_init(&new_config);
+	if (resize) {
+		swap_storage_unlocked(&s);
+		buf.config.max_memory_bytes = config->max_memory_bytes;
 	}
 
-	pthread_mutex_unlock(&buf.mutex);
+	unlock_both();
+
+	/* The old storage, if resized */
+	free_storage(&s);
 
 	return 0;
 }
@@ -819,14 +779,19 @@ int pcap_buf_set_config(struct pcap_buf_config *config)
  */
 int pcap_buf_get_config(struct pcap_buf_config *config)
 {
-	if (!buf.initialized || !config)
+	int err = -1;
+
+	if (!config)
 		return -1;
 
-	pthread_mutex_lock(&buf.mutex);
-	*config = buf.config;
-	pthread_mutex_unlock(&buf.mutex);
+	pthread_mutex_lock(&pkt_lock);
+	if (buf.initialized) {
+		*config = buf.config;
+		err = 0;
+	}
+	pthread_mutex_unlock(&pkt_lock);
 
-	return 0;
+	return err;
 }
 
 /*
@@ -834,15 +799,38 @@ int pcap_buf_get_config(struct pcap_buf_config *config)
  */
 int pcap_buf_get_stats(struct pcap_buf_stats *stats)
 {
-	if (!buf.initialized || !stats)
+	int err = -1;
+
+	if (!stats)
 		return -1;
 
-	pthread_spin_lock(&buf.fast_lock);
-	*stats = buf.stats;
-	stats->state = buf.state;
-	pthread_spin_unlock(&buf.fast_lock);
+	memset(stats, 0, sizeof(*stats));
 
-	return 0;
+	pthread_mutex_lock(&pkt_lock);
+	if (buf.initialized) {
+		stats->total_packets = buf.entry_count;
+		stats->total_bytes = buf.data_used;
+		stats->current_memory = buf.data_used;
+		stats->dropped_packets = buf.dropped_packets;
+		stats->state = buf.state;
+		if (buf.entry_count > 0) {
+			uint32_t newest = (buf.write_idx + buf.entry_capacity - 1) %
+			                  buf.entry_capacity;
+
+			stats->oldest_ts_sec = buf.entries[buf.read_idx].ts.tv_sec;
+			stats->newest_ts_sec = buf.entries[newest].ts.tv_sec;
+			/* How much of the time window the stored packets span */
+			stats->buffer_percent = (stats->newest_ts_sec -
+			                         stats->oldest_ts_sec) * 100 /
+			                        buf.config.duration_sec;
+			if (stats->buffer_percent > 100)
+				stats->buffer_percent = 100;
+		}
+		err = 0;
+	}
+	pthread_mutex_unlock(&pkt_lock);
+
+	return err;
 }
 
 /*
@@ -852,12 +840,9 @@ pcap_buf_state_t pcap_buf_get_state(void)
 {
 	pcap_buf_state_t state;
 
-	if (!buf.initialized)
-		return PCAP_BUF_STATE_DISABLED;
-
-	pthread_spin_lock(&buf.fast_lock);
-	state = buf.state;
-	pthread_spin_unlock(&buf.fast_lock);
+	pthread_mutex_lock(&pkt_lock);
+	state = buf.initialized ? buf.state : PCAP_BUF_STATE_DISABLED;
+	pthread_mutex_unlock(&pkt_lock);
 
 	return state;
 }
