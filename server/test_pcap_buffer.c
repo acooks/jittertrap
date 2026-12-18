@@ -134,7 +134,9 @@ int test_double_init(void)
 	printf("test_double_init... ");
 
 	cfg1.duration_sec = 10;
+	cfg1.pre_trigger_sec = 5;
 	cfg2.duration_sec = 20;
+	cfg2.pre_trigger_sec = 15;
 
 	err = pcap_buf_init(&cfg1);
 	assert(err == 0);
@@ -574,6 +576,7 @@ int test_time_expiration(void)
 	printf("test_time_expiration... ");
 
 	cfg.duration_sec = 10;  /* Short duration for testing */
+	cfg.pre_trigger_sec = 5;
 
 	err = pcap_buf_init(&cfg);
 	assert(err == 0);
@@ -1034,6 +1037,41 @@ int test_set_config_reinit(void)
 	err = pcap_buf_get_config(&read_cfg);
 	assert(err == 0);
 	assert(read_cfg.max_memory_bytes == 2 * 1024 * 1024);
+
+	pcap_buf_destroy();
+
+	printf("OK\n");
+	return 0;
+}
+
+/* The trigger window must fit in the rolling window, which can't be empty */
+int test_reject_invalid_window(void)
+{
+	struct pcap_buf_config cfg = test_config();
+	struct pcap_buf_config bad;
+	struct pcap_buf_config read_cfg;
+
+	printf("test_reject_invalid_window... ");
+
+	bad = cfg;
+	bad.duration_sec = 0;
+	assert(pcap_buf_init(&bad) == -1);
+	bad = cfg;
+	bad.pre_trigger_sec = cfg.duration_sec + 1;
+	assert(pcap_buf_init(&bad) == -1);
+
+	assert(pcap_buf_init(&cfg) == 0);
+	bad = cfg;
+	bad.duration_sec = 0;
+	assert(pcap_buf_set_config(&bad) == -1);
+	bad = cfg;
+	bad.pre_trigger_sec = cfg.duration_sec + 1;
+	assert(pcap_buf_set_config(&bad) == -1);
+
+	/* Rejected changes leave the config alone */
+	assert(pcap_buf_get_config(&read_cfg) == 0);
+	assert(read_cfg.duration_sec == cfg.duration_sec);
+	assert(read_cfg.pre_trigger_sec == cfg.pre_trigger_sec);
 
 	pcap_buf_destroy();
 
@@ -1604,6 +1642,7 @@ int main(void)
 	assert(0 == test_get_stats());
 	assert(0 == test_get_set_config());
 	assert(0 == test_set_config_reinit());
+	assert(0 == test_reject_invalid_window());
 
 	/* Buffer operations */
 	assert(0 == test_clear());
