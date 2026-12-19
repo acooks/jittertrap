@@ -8,19 +8,28 @@ on:
   schedule:
     - cron: '20 18 * * 4'
 
-permissions:
-  actions: read
-  contents: read
-  security-events: write
-
 jobs:
-  cpp:
-    name: Analyze (cpp)
+  # Keep the job key and language matrix: code scanning files results
+  # under "analyze/language:<lang>", and renaming them would leave the old
+  # configuration's alerts open.
+  analyze:
+    name: Analyze
     runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [ 'cpp', 'javascript' ]
+
     steps:
     - uses: actions/checkout@v4
 
     - name: Install build dependencies
+      if: matrix.language == 'cpp'
       run: |
           sudo apt-get update
           sudo apt-get install libnl-3-dev libnl-route-3-dev libnl-genl-3-dev libjansson-dev libwebsockets-dev libncurses5-dev libpcap-dev pkgconf
@@ -28,27 +37,17 @@ jobs:
     # CodeQL analyses everything compiled after init, so build the bundled
     # third-party libdatachannel first: only JitterTrap's code is analysed.
     - name: Build bundled libdatachannel (not analysed)
+      if: matrix.language == 'cpp'
       run: make deps-libdatachannel
 
     - uses: github/codeql-action/init@v3
       with:
-        languages: cpp
+        languages: ${{ matrix.language }}
 
+    # JavaScript is analysed from source: no build, so the bundle in
+    # html5-client/output isn't scanned twice.
     - name: Build
+      if: matrix.language == 'cpp'
       run: make
-
-    - uses: github/codeql-action/analyze@v3
-
-  javascript:
-    name: Analyze (javascript)
-    runs-on: ubuntu-latest
-    steps:
-    - uses: actions/checkout@v4
-
-    # Analysed from source: no build, so the bundle in html5-client/output
-    # isn't scanned twice.
-    - uses: github/codeql-action/init@v3
-      with:
-        languages: javascript
 
     - uses: github/codeql-action/analyze@v3
