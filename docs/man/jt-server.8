@@ -1,0 +1,141 @@
+.TH JT-SERVER 8 2026-12-20 "JitterTrap" "System Administration"
+.SH NAME
+jt-server \- JitterTrap network measurement and impairment server
+.SH SYNOPSIS
+.B jt-server
+.RB [ \-p
+.IR port ]
+.RB [ \-i
+.IR interface ]
+.RB [ \-a
+.IR interfaces ]
+.RB [ \-r
+.IR directory ]
+.RB [ \-O
+.IR origins ]
+.RB [ \-d ]
+.RB [ \-D ]
+.SH DESCRIPTION
+.B jt-server
+measures the traffic on a network interface and shows it, live, in a web
+browser: throughput, packet gaps and jitter, the top talkers, and TCP round
+trip times and windows.
+It can also impair the traffic leaving an interface, with delay, jitter,
+loss and rate limits (see
+.BR tc\-netem (8)),
+to test how applications cope.
+And it keeps a rolling buffer of recent packets, which it writes to a
+packet capture when asked, for the browser to download.
+.PP
+The server serves the web UI and a websocket on one port.
+Open
+.BI http:// host : port /
+in a browser, then pick the interface to measure.
+.PP
+.B jt-server
+has no authentication: anyone who can reach its port can see the traffic
+measurements, and, with
+.BR CAP_NET_ADMIN ,
+impair the traffic on any interface it may use.
+It listens on every address unless told otherwise
+.RB ( \-i ),
+so restrict access to its port, for example with a firewall, or put it
+behind a reverse proxy that authenticates users.
+.SH OPTIONS
+.TP
+.BR \-p ", " \-\-port " \fIport\fR"
+Listen on
+.IR port .
+The default is 80; the packaged services use 8080.
+.TP
+.BR \-i ", " \-\-interface " \fIinterface\fR"
+Listen only on the addresses of
+.IR interface .
+.TP
+.BR \-a ", " \-\-allowed " \fIinterfaces\fR"
+Measure and impair only these interfaces, separated by colons, such as
+.BR eth0:eth1 .
+By default, any interface may be chosen in the web UI.
+.TP
+.BR \-r ", " \-\-resource_path " \fIdirectory\fR"
+Serve the web UI from
+.IR directory ,
+which must not be
+.BR / .
+The default is set at build time, usually
+.IR /usr/share/jittertrap/html .
+.TP
+.BR \-O ", " \-\-allow\-origin " \fIorigins\fR"
+Also accept websockets from pages at these origins, separated by commas,
+such as
+.BR https://jt.example.com:8443 .
+The server refuses websockets opened by pages from other sites, so that a
+page elsewhere can't use a visitor's browser to drive it; by default it
+accepts only pages it served itself, and clients that are not browsers.
+Use this behind a reverse proxy that changes the host or port.
+.TP
+.B \-d
+Log debug messages.
+.TP
+.BR \-D ", " \-\-daemonize
+Run in the background, logging only to syslog.
+Not needed under a service manager.
+.TP
+.BR \-h ", " \-\-help
+Show a summary of the options.
+.SH CAPABILITIES
+.B jt-server
+needs these capabilities, not root:
+.TP
+.B CAP_NET_RAW
+Required: to capture packets.
+.TP
+.B CAP_NET_ADMIN
+To impair traffic.
+Without it, impairments are disabled.
+.TP
+.B CAP_SYS_NICE
+To sample with real-time scheduling, for accurate packet gap
+measurements.
+.TP
+.B CAP_NET_BIND_SERVICE
+To listen on a port below 1024.
+.PP
+The packages install two services, which grant different capabilities and
+run as the
+.B jittertrap
+user:
+.B jittertrap
+(all but
+.BR CAP_NET_BIND_SERVICE )
+and
+.B jittertrap\-monitor
+(measurement only, without
+.BR CAP_NET_ADMIN ).
+Only one can run at a time.
+.SH FILES
+.TP
+.I /usr/share/jittertrap/html
+The web UI.
+.TP
+.IB $TMPDIR /jittertrap\- XXXXXX
+Packet captures, in a directory only the server can read, made at startup
+in
+.B $TMPDIR
+or, if that isn't set,
+.IR /tmp ,
+and removed when the server stops.
+Only the newest captures are kept: fewer than three, and at most one
+buffer's worth besides the newest.
+.SH SIGNALS
+.B SIGINT
+and
+.B SIGTERM
+stop the server, after it removes its captures.
+.SH SEE ALSO
+.BR jittertrap\-cli (1),
+.BR tc\-netem (8),
+.BR capabilities (7)
+.PP
+.UR https://github.com/acooks/jittertrap
+.UE

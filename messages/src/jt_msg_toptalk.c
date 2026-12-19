@@ -46,11 +46,14 @@ int jt_toptalk_unpacker(json_t *root, void **data)
 	struct jt_msg_toptalk *tt;
 
 	params = json_object_get(root, "p");
-	assert(params);
-	assert(JSON_OBJECT == json_typeof(params));
-	assert(0 < json_object_size(params));
+	if (!json_is_object(params)) {
+		return -1;
+	}
 
 	tt = malloc(sizeof(struct jt_msg_toptalk));
+	if (!tt) {
+		return -1;
+	}
 
 	t = json_object_get(params, "tflows");
 	if (!json_is_integer(t)) {
@@ -77,9 +80,7 @@ int jt_toptalk_unpacker(json_t *root, void **data)
 	tt->interval_ns = json_integer_value(t);
 
 	timestamp = json_object_get(params, "timestamp");
-	if ((JSON_OBJECT != json_typeof(timestamp))
-	    || (0 == json_object_size(timestamp)))
-	{
+	if (!json_is_object(timestamp)) {
 		goto unpack_fail;
 	}
 
@@ -102,7 +103,11 @@ int jt_toptalk_unpacker(json_t *root, void **data)
 
 	int l = json_array_size(flows);
 
-	/* tt->tflows may be more than the number of flows we send! */
+	/* flows[] holds the first MAX_FLOWS; tt->tflows, the total, may be
+	 * more than the flows sent */
+	if (l > MAX_FLOWS) {
+		l = MAX_FLOWS;
+	}
 
 	int i;
 	for (i = 0; i < l; i++) {

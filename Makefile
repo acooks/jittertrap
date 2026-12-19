@@ -8,7 +8,7 @@ export DEFINES
 SUBDIRS = deps/toptalk messages server cli-client html5-client docs
 CLEANDIRS = $(SUBDIRS:%=clean-%)
 TESTDIRS = $(SUBDIRS:%=test-%)
-INSTALLDIRS = server cli-client html5-client
+INSTALLDIRS = server cli-client html5-client docs
 
 .PHONY: all $(SUBDIRS) help config
 

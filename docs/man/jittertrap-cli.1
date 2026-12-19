@@ -1,0 +1,74 @@
+.TH JITTERTRAP-CLI 1 2026-12-20 "JitterTrap" "User Commands"
+.SH NAME
+jittertrap-cli \- print the measurements of a JitterTrap server
+.SH SYNOPSIS
+.B jittertrap-cli
+.RB [ \-p
+.IR port ]
+.RB [ \-s " | " \-k ]
+.RB [ \-d
+.IR level ]
+.RB [ \-v
+.IR version ]
+.I server
+.SH DESCRIPTION
+.B jittertrap-cli
+connects to the
+.BR jt-server (8)
+on
+.I server
+and prints what it announces: the interfaces it may measure, the one it
+measures, the sampling period and the impairments it applies.
+Then, on one line that it rewrites in place, the latest throughput sample:
+.PP
+.RS
+.nf
+T: \fIseconds\fR.\fInanoseconds\fR, Rx: \fIbytes\fR Tx: \fIbytes\fR PtkRx: \fIpackets\fR PktTx: \fIpackets\fR E: \fIerror\fR
+.fi
+.RE
+.PP
+That is the time of the sample, the mean bytes and packets received and
+sent per sampling period, scaled by 1000 as the server sends them, and the
+mean error of the server's sampling clock, in nanoseconds.
+.PP
+It is a simple client for testing; the web UI shows much more.
+It runs until interrupted (Ctrl-C).
+.SH OPTIONS
+.TP
+.BR \-p ", " \-\-port " \fIport\fR"
+Connect to
+.IR port .
+The default is 80; the packaged services listen on 8080.
+.TP
+.BR \-s ", " \-\-ssl
+Connect with TLS (wss).
+The server's certificate must be for
+.I server
+and signed by a certificate authority the system trusts.
+.TP
+.BR \-k ", " \-\-insecure
+Like
+.BR \-s ,
+but also accept a self-signed certificate, still one for
+.IR server .
+Anyone who can intercept the connection can then pose as the server.
+.TP
+.BR \-d ", " \-\-debug " \fIlevel\fR"
+Set the libwebsockets log level, a bit field (see
+.BR lws_set_log_level ()).
+.TP
+.BR \-v ", " \-\-version " \fIversion\fR"
+Use this websocket protocol version.
+The default is the latest.
+.TP
+.BR \-h ", " \-\-help
+Show a summary of the options.
+.SH EXIT STATUS
+0 when interrupted, or for
+.BR \-h ;
+1 if it can't connect, or for a usage error.
+.SH SEE ALSO
+.BR jt-server (8)
+.PP
+.UR https://github.com/acooks/jittertrap
+.UE

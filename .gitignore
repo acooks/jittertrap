@@ -10,8 +10,7 @@ backend/jittertrap
 backend/old-jt-server
 cov-int/
 messages/jt-messages.a
-messages/jt_msg_*.o
-messages/jt_messages.o
+messages/*.o
 messages/test-packing
 server/jt-server
 server/jt-server.install
@@ -20,6 +19,7 @@ server/test-mq
 server/test-mq-mt
 server/test-ws-origin
 server/*.o
+server/__pycache__/
 deps/toptalk/*.o
 
 # Pathological porcupines test suite

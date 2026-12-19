@@ -16,6 +16,7 @@ SOURCES = \
  src/jt_msg_pcap.c \
  src/jt_msg_video.c \
  src/jt_messages.c \
+ src/jt_ws_compress.c \
 
 HEADERS = \
  include/jt_message_types.h \
@@ -29,6 +30,7 @@ HEADERS = \
  include/jt_msg_hello.h \
  include/jt_msg_pcap.h \
  include/jt_msg_video.h \
+ include/jt_ws_compress.h \
 
 OBJECTS += jt_msg_stats.o
 OBJECTS += jt_msg_toptalk.o
@@ -41,6 +43,7 @@ OBJECTS += jt_msg_hello.o
 OBJECTS += jt_msg_pcap.o
 OBJECTS += jt_msg_video.o
 OBJECTS += jt_messages.o
+OBJECTS += jt_ws_compress.o
 
 INCLUDES = \
  -I . \
@@ -69,7 +72,7 @@ LDFLAGS_SANITIZER = -fsanitize=address
 endif
 
 CFLAGS := -Wall -Wpedantic -std=c11 $(CFLAGS_OPT) -pthread $(CFLAGS_HARDENED) $(CFLAGS_SANITIZER) $(INCLUDES) $(DEFINES) $(PKGCONFIG_LIBNL) $(CFLAGS)
-LDLIBS := -ljansson $(LDFLAGS_SANITIZER) $(LDLIBS)
+LDLIBS := -ljansson -lz $(LDFLAGS_SANITIZER) $(LDLIBS)
 
 AR ?= gcc-ar
 

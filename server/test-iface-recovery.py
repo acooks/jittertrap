@@ -34,7 +34,7 @@ from jtharness import SanitizerError, ensure_iface, server, sh
 WS_COMPRESS_HEADER = 0x01
 
 # Subset of the preset dictionary needed to decode the messages we care about.
-# Mirrors server/ws_compress.c.
+# Mirrors messages/src/jt_ws_compress.c.
 WS_DICTIONARY = (
     b'192.168.10.0.172.16.fe80:::ffff:'
     b'ICMPUDPTCPBULKBECS0CS1'

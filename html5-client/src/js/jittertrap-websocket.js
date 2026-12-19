@@ -26,7 +26,8 @@
   /* Note: Video segments are now delivered via separate video WebSocket */
 
   /*
-   * Preset dictionary for decompression - must match server's ws_dictionary.
+   * Preset dictionary for decompression - must match jt_ws_dictionary
+   * (messages/src/jt_ws_compress.c).
    * Contains common strings in JitterTrap JSON messages, ordered from
    * less common (start) to most common (end) for zlib priority.
    */

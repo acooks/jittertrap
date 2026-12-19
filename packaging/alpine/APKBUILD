@@ -40,6 +40,8 @@ build() {
 package() {
 	# Installs the private libdatachannel and its licences too.
 	make install DESTDIR="$pkgdir" $_make
+	# What a -doc subpackage would do
+	gzip -9n "$pkgdir"/usr/share/man/man*/*
 	install -Dm755 deploy/jittertrap.initd "$pkgdir"/etc/init.d/jittertrap
 	ln -s jittertrap "$pkgdir"/etc/init.d/jittertrap-monitor
 	install -Dm644 -t "$pkgdir"/usr/share/doc/$pkgname README.md

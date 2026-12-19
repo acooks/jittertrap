@@ -88,6 +88,8 @@ install -m 0644 LICENSE debian/copyright %{buildroot}%{_defaultlicensedir}/%{nam
 %doc %{_pkgdocdir}/
 %{_bindir}/jt-server
 %{_bindir}/jittertrap-cli
+%{_mandir}/man1/jittertrap-cli.1*
+%{_mandir}/man8/jt-server.8*
 %{privlibdir}/
 %{_datadir}/jittertrap/
 %{_unitdir}/jittertrap*.service

@@ -88,7 +88,6 @@ SOURCES = \
  intervals_user.c \
  pcap_buffer.c \
  capabilities.c \
- ws_compress.c \
  ws_origin.c \
  webrtc_bridge.c \
 
@@ -116,7 +115,6 @@ HEADERS = \
  slist.h \
  pcap_buffer.h \
  capabilities.h \
- ws_compress.h \
  ws_origin.h \
  webrtc_bridge.h \
 
@@ -141,7 +139,6 @@ OBJECTS += slist.o
 OBJECTS += intervals_user.o
 OBJECTS += pcap_buffer.o
 OBJECTS += capabilities.o
-OBJECTS += ws_compress.o
 OBJECTS += ws_origin.o
 OBJECTS += webrtc_bridge.o
 
@@ -157,6 +154,7 @@ MESSAGEHEADERS = \
  ../messages/include/jt_msg_set_netem.h \
  ../messages/include/jt_msg_pcap.h \
  ../messages/include/jt_msg_video.h \
+ ../messages/include/jt_ws_compress.h \
 
 MAKEDEPENDS = Makefile ../make.config $(MESSAGEHEADERS)
 
@@ -333,6 +331,12 @@ test-malformed-messages: jt-server check-caps
 .PHONY: test-ws-origin-server
 test-ws-origin-server: jt-server check-caps
 	python3 ./test-ws-origin.py --binary ./jt-server
+
+# Integration test: jittertrap-cli decompresses and prints what the server
+# sends. Build the client first (make -C ../cli-client).
+.PHONY: test-cli-client
+test-cli-client: jt-server check-caps
+	python3 ./test-cli-client.py --binary ./jt-server --cli ../cli-client/jittertrap-cli
 
 # Performance benchmark target - builds with optimization and SPEED_TEST
 # Uses high stale threshold (1M) so consumers don't get marked stale during benchmark
