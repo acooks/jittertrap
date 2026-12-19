@@ -140,7 +140,7 @@ static struct lws_http_mount pcap_mount = {
 static struct lws_http_mount mount = {
         .mount_next             = &pcap_mount,      /* chain to pcap mount */
         .mountpoint             = "/",              /* mountpoint URL */
-        .origin                 = "./mount-origin", /* serve from dir */
+        .origin                 = NULL,             /* resource_path, set in main() */
         .def                    = "index.html",     /* default filename */
         .protocol               = NULL,
         .cgienv                 = NULL,
@@ -204,7 +204,6 @@ int main(int argc, char **argv)
 			break;
 		case 'r':
 			resource_path = optarg;
-			mount.origin = resource_path;
 			break;
 		case 'h':
 		default:
@@ -231,6 +230,7 @@ int main(int argc, char **argv)
 			exit(n == 'h' ? 0 : 1);
 		}
 	}
+	mount.origin = resource_path;
 
 #if !defined(LWS_NO_DAEMONIZE)
 	/*
