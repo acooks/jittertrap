@@ -1210,6 +1210,48 @@ static void test_h265_fu_codec_detection(void)
 }
 
 /*
+ * H.264 slices with nal_ref_idc=3 start with 0x61-0x63, which read as
+ * H.265 types 48-49 (AP/FU). Only the H.265 layer/tid check tells them
+ * apart. The flow's codec is taken from the first packet seen, so one
+ * misread P-slice labelled a whole OpenH264 stream as H.265.
+ */
+static void test_h264_ref_idc3_not_h265(void)
+{
+	static const struct {
+		uint8_t b0, b1;
+		enum video_codec want;
+		const char *what;
+	} cases[] = {
+		{ 0x61, 0xe0, VIDEO_CODEC_H264, "OpenH264 P-slice (ref_idc 3, type 1)" },
+		{ 0x63, 0x9a, VIDEO_CODEC_H264, "H.264 ref_idc 3, type 3" },
+		{ 0x60, 0x01, VIDEO_CODEC_H265, "H.265 AP, tid 1" },
+		{ 0x62, 0x03, VIDEO_CODEC_H265, "H.265 FU, tid 3" },
+		{ 0x62, 0x09, VIDEO_CODEC_H265, "H.265 FU, layer 1 (multi-layer)" },
+	};
+	uint8_t buf[64];
+	struct rtp_info info;
+	size_t i;
+
+	TEST("H.264 ref_idc=3 slices are not mistaken for H.265 AP/FU");
+
+	for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+		make_rtp_packet(buf, sizeof(buf), 96, 1234, 0x12345678);
+		buf[12] = cases[i].b0;
+		buf[13] = cases[i].b1;
+		buf[14] = 0x81;
+		memset(&info, 0, sizeof(info));
+		if (!video_detect_rtp(buf, sizeof(buf), &info) ||
+		    info.codec != cases[i].want) {
+			printf("(%s: got codec %d, want %d) ", cases[i].what,
+			       info.codec, cases[i].want);
+			FAIL("wrong codec");
+			return;
+		}
+	}
+	PASS();
+}
+
+/*
  * Test that H.265 FU packets (VCL data, no SPS) result in zero resolution.
  * This matches the camera behavior where SPS is in RTSP SDP, not RTP.
  */
@@ -1274,6 +1316,7 @@ int main(void)
 	test_h264_stapa_codec_detection();
 	test_h265_codec_detection();
 	test_h265_fu_codec_detection();
+	test_h264_ref_idc3_not_h265();
 
 	/* SPS extraction tests */
 	test_h264_sps_extraction_single_nal();
