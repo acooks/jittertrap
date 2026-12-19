@@ -2,9 +2,8 @@
 # Build the jittertrap .deb for the Debian or Ubuntu release this runs on,
 # install it, and check that it works.
 #
-# Meant for a throwaway container: it installs packages and changes git's
-# global config. Run as root from the top of a checkout that has its
-# submodules, e.g.
+# Meant for a throwaway container: it installs packages. Run as root from the
+# top of a checkout that has its submodules, e.g.
 #
 #   podman run --rm -v "$PWD:/src:Z" -w /src ubuntu:24.04 scripts/build-deb.sh dist
 #
@@ -18,8 +17,9 @@ apt-get update
 apt-get install -y --no-install-recommends build-essential
 apt-get build-dep -y --no-install-recommends ./
 
-# The tree may belong to another uid (a bind mount, a CI workspace).
-git config --global --add safe.directory '*'
+# The tree may belong to another uid (a bind mount, a CI workspace). Trust
+# it for this run only, not in root's global git config.
+export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*'
 
 dpkg-buildpackage -b -us -uc
 

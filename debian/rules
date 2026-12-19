@@ -2,15 +2,21 @@
 
 export DEB_BUILD_MAINT_OPTIONS = hardening=+all
 
-# The bundled libdatachannel is private to jt-server, so it lives outside the
-# linker's search path and the binary finds it through an rpath.
+# make install puts the bundled libdatachannel, private to jt-server, in
+# PKGLIBDIR, outside the linker's search path. Pinned so that dh_shlibdeps -l
+# looks where make installs it.
 PRIVLIB = /usr/lib/jittertrap
-WEBROOT = /usr/share/jittertrap/html
-MAKE_VARS = BUILD_TYPE=release WEB_SERVER_DOCUMENT_ROOT=$(WEBROOT) \
-	LIBDATACHANNEL_RPATH=$(PRIVLIB)
+MAKE_VARS = BUILD_TYPE=release PKGLIBDIR=$(PRIVLIB)
 
 %:
 	dh $@ --no-parallel
+
+# make clean keeps the bundled libdatachannel build, which may be for another
+# distro or the host; the package must build its own. In a bind-mounted
+# checkout this also removes the host's build, which make rebuilds on demand.
+override_dh_auto_clean:
+	dh_auto_clean
+	rm -rf deps/libdatachannel/build deps/libdatachannel/install
 
 override_dh_auto_build:
 	dh_auto_build -- $(MAKE_VARS)
@@ -20,8 +26,6 @@ override_dh_auto_test:
 
 override_dh_auto_install:
 	dh_auto_install -- $(MAKE_VARS)
-	install -d debian/jittertrap$(PRIVLIB)
-	cp -P deps/libdatachannel/install/lib*/libdatachannel.so.* debian/jittertrap$(PRIVLIB)/
 
 # The deploy guide shares README.md's name, and the bundled MIT and BSD
 # libraries' notices must travel with the binaries.
@@ -40,8 +44,10 @@ override_dh_shlibdeps:
 # Private library: no shlibs file, no ldconfig trigger.
 override_dh_makeshlibs:
 
-# Leave the services off until the admin chooses one: both bind to every
-# address and the full one can impair traffic on any interface.
+# Leave the services off until the admin enables one: both bind to every
+# address and the full one can impair traffic on any interface. Not
+# --no-start, which would also drop the stop on remove and the restart on
+# upgrade; deb-systemd-invoke doesn't start a disabled unit anyway.
 override_dh_installsystemd:
-	dh_installsystemd --no-enable --no-start
-	dh_installsystemd --no-enable --no-start --name=jittertrap-monitor
+	dh_installsystemd --no-enable
+	dh_installsystemd --no-enable --name=jittertrap-monitor
