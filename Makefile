@@ -95,11 +95,10 @@ deps-libdatachannel:
 	else \
 		echo "Building bundled libdatachannel..."; \
 		git submodule update --init --recursive --depth 1 && \
-		mkdir -p build && cd build && \
-		cmake .. -DCMAKE_BUILD_TYPE=Release \
-			-DCMAKE_INSTALL_PREFIX=../install \
+		cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
+			-DCMAKE_INSTALL_PREFIX="$$PWD/install" \
 			-DNO_WEBSOCKET=ON -DNO_EXAMPLES=ON -DNO_TESTS=ON && \
-		$(MAKE) -j$$(nproc) && $(MAKE) install && cd .. && \
+		cmake --build build -j$$(nproc) && cmake --install build && \
 		git rev-parse HEAD > install/.built-from; \
 	fi && \
 	if [ "$$(git rev-parse HEAD)" != "$$(git -C ../.. rev-parse HEAD:deps/libdatachannel)" ]; then \
