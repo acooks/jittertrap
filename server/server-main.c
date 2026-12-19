@@ -2,7 +2,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <getopt.h>
+#include <pthread.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <fcntl.h>
@@ -27,9 +29,29 @@
 
 char *resource_path = WEB_SERVER_DOCUMENT_ROOT;
 
-static volatile int force_exit = 0;
 static struct lws_context *context;
 
+/*
+ * SIGINT and SIGTERM (how service managers stop us) are blocked in every
+ * thread and taken by wait_for_stop with sigwait, so no signal handler
+ * runs. context_lock keeps lws_cancel_service from running on a context
+ * that is being destroyed.
+ */
+static pthread_mutex_t context_lock = PTHREAD_MUTEX_INITIALIZER;
+static atomic_int force_exit;
+
+static void *wait_for_stop(void *signals)
+{
+	int sig;
+
+	sigwait(signals, &sig);
+	pthread_mutex_lock(&context_lock);
+	force_exit = 1;
+	if (context)
+		lws_cancel_service(context);
+	pthread_mutex_unlock(&context_lock);
+	return NULL;
+}
 
 /* Refuse websockets opened by pages from other sites (see ws_origin.h). */
 static int origin_rejected(struct lws *wsi)
@@ -83,13 +105,6 @@ static struct lws_protocols protocols[] = {
 	                             .per_session_data_size = 0,
 	                             .rx_buffer_size = 0 }
 };
-
-
-void sighandler(int sig __attribute__((unused)))
-{
-	force_exit = 1;
-	lws_cancel_service(context);
-}
 
 static struct option options[] = {
 	{ "help", no_argument, NULL, 'h' },
@@ -157,6 +172,9 @@ static struct lws_http_mount mount = {
 int main(int argc, char **argv)
 {
 	int n = 0;
+	sigset_t stop_signals;
+	pthread_t stop_thread;
+	struct lws_context *c;
 	int opts = 0;
 	char interface_name[128] = "";
 	const char *iface = NULL;
@@ -246,7 +264,15 @@ int main(int argc, char **argv)
 	}
 #endif
 
-	signal(SIGINT, sighandler);
+	/* Before any other thread starts, so that all of them inherit it */
+	sigemptyset(&stop_signals);
+	sigaddset(&stop_signals, SIGINT);
+	sigaddset(&stop_signals, SIGTERM);
+	pthread_sigmask(SIG_BLOCK, &stop_signals, NULL);
+	if (pthread_create(&stop_thread, NULL, wait_for_stop, &stop_signals)) {
+		fprintf(stderr, "Failed to start the signal thread\n");
+		return 1;
+	}
 
 	/* we will only try to log things according to our debug_level */
 	setlogmask(LOG_UPTO(debug_level));
@@ -331,7 +357,9 @@ int main(int argc, char **argv)
 	info.uid = -1;
 	info.options = opts;
 
+	pthread_mutex_lock(&context_lock);
 	context = lws_create_context(&info);
+	pthread_mutex_unlock(&context_lock);
 	if (context == NULL) {
 		syslog(LOG_ERR, "libwebsocket init failed\n");
 		return -1;
@@ -353,7 +381,11 @@ int main(int argc, char **argv)
 		n = lws_service(context, 1);
 	}
 
-	lws_context_destroy(context);
+	pthread_mutex_lock(&context_lock);
+	c = context;
+	context = NULL;
+	pthread_mutex_unlock(&context_lock);
+	lws_context_destroy(c);
 
 #ifdef ENABLE_WEBRTC_PLAYBACK
 	/* Cleanup WebRTC bridge */
