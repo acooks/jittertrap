@@ -6,6 +6,7 @@
 #include <string.h>
 #include <assert.h>
 #include <arpa/inet.h>
+#include <unistd.h>
 
 #include "video_detect.h"
 
@@ -517,6 +518,41 @@ static void test_h264_sps_resolution_extraction(void)
 	} else {
 		FAIL("RTP detection failed");
 	}
+}
+
+/*
+ * Malformed SPS from the wire must not stall the capture thread.
+ * Baseline profile, pic_order_cnt_type=1, and
+ * num_ref_frames_in_pic_order_cnt_cycle ~= 2^32 (spec max is 255).
+ * alarm() turns a regression into a fast, loud failure instead of a
+ * hung test run.
+ */
+static void test_h264_sps_malicious_poc_cycle(void)
+{
+	uint8_t buf[64];
+	struct rtp_info info;
+	static const uint8_t sps_evil[] = {
+		0x67,              /* NAL header: type 7 (SPS) */
+		0x42, 0x00, 0x1e,  /* Baseline, level 3.0 */
+		/* sps_id=0 log2_max_frame_num=0 poc_type=1 delta=0
+		 * offsets=0,0 cycle=0xFFFFFFFE */
+		0xd3, 0x00, 0x00, 0x00, 0x01, 0xff, 0xff, 0xff, 0xfe
+	};
+
+	TEST("H.264 SPS with oversized poc cycle is rejected promptly");
+
+	make_rtp_packet(buf, sizeof(buf), 96, 1234, 0x12345678);
+	memcpy(buf + 12, sps_evil, sizeof(sps_evil));
+
+	memset(&info, 0, sizeof(info));
+	alarm(5);
+	video_detect_rtp(buf, 12 + sizeof(sps_evil), &info);
+	alarm(0);
+
+	if (info.width == 0 && info.height == 0)
+		PASS();
+	else
+		FAIL("malformed SPS produced a resolution");
 }
 
 static void test_h264_sps_resolution_848x480(void)
@@ -1248,6 +1284,7 @@ int main(void)
 	test_h264_sps_resolution_1280x720_10fps();
 	test_h264_sps_resolution_2048x1280();
 	test_h264_sps_resolution_1920x1080();
+	test_h264_sps_malicious_poc_cycle();
 
 	/* H.265 SPS extraction tests */
 	test_h265_sps_extraction();

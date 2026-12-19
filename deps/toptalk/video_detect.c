@@ -4,6 +4,7 @@
  * Detects video streams via header inspection (not port heuristics).
  */
 
+#include <stdbool.h>
 #include <string.h>
 #include <arpa/inet.h>
 #include "video_detect.h"
@@ -43,11 +44,15 @@ struct bitstream {
 	const uint8_t *data;
 	size_t size;
 	size_t bit_pos;
+	bool overrun;	/* set once a read goes past the end of data */
 };
 
 static int bs_read_bit(struct bitstream *bs)
 {
-	if (bs->bit_pos / 8 >= bs->size) return 0;
+	if (bs->bit_pos / 8 >= bs->size) {
+		bs->overrun = true;
+		return 0;
+	}
 	int bit = (bs->data[bs->bit_pos / 8] >> (7 - (bs->bit_pos % 8))) & 1;
 	bs->bit_pos++;
 	return bit;
@@ -62,16 +67,26 @@ static uint32_t bs_read_bits(struct bitstream *bs, int n)
 	return val;
 }
 
-/* Read unsigned exp-golomb coded value */
+/*
+ * Read unsigned exp-golomb coded value. Codes with more than 31 leading
+ * zeros don't fit in 32 bits; treat them, and reads past the end of the
+ * data, as overrun so callers reject the SPS.
+ */
 static uint32_t bs_read_ue(struct bitstream *bs)
 {
 	int leading_zeros = 0;
-	while (bs_read_bit(bs) == 0 && leading_zeros < 32) {
-		leading_zeros++;
+	while (bs_read_bit(bs) == 0) {
+		if (bs->overrun || ++leading_zeros > 31) {
+			bs->overrun = true;
+			return 0;
+		}
 	}
 	if (leading_zeros == 0) return 0;
-	return (1 << leading_zeros) - 1 + bs_read_bits(bs, leading_zeros);
+	return (1u << leading_zeros) - 1 + bs_read_bits(bs, leading_zeros);
 }
+
+/* Largest width/height (pixels) we accept from an SPS. */
+#define SPS_MAX_DIM 8192
 
 /*
  * Remove emulation prevention bytes (0x03) from NAL unit.
@@ -163,7 +178,9 @@ static int parse_sps_resolution(const uint8_t *sps, size_t len, int *width, int 
 		bs_read_ue(&bs);  /* offset_for_non_ref_pic */
 		bs_read_ue(&bs);  /* offset_for_top_to_bottom_field */
 		uint32_t num_ref_frames_in_pic_order_cnt_cycle = bs_read_ue(&bs);
-		for (uint32_t i = 0; i < num_ref_frames_in_pic_order_cnt_cycle; i++) {
+		if (num_ref_frames_in_pic_order_cnt_cycle > 255)  /* H.264 7.4.2.1.1 */
+			return -1;
+		for (uint32_t i = 0; i < num_ref_frames_in_pic_order_cnt_cycle && !bs.overrun; i++) {
 			bs_read_ue(&bs);  /* offset_for_ref_frame */
 		}
 	}
@@ -186,7 +203,7 @@ static int parse_sps_resolution(const uint8_t *sps, size_t len, int *width, int 
 	bs_read_bit(&bs);
 
 	/* Cropping info */
-	int crop_left = 0, crop_right = 0, crop_top = 0, crop_bottom = 0;
+	uint32_t crop_left = 0, crop_right = 0, crop_top = 0, crop_bottom = 0;
 	int frame_cropping_flag = bs_read_bit(&bs);
 	if (frame_cropping_flag) {
 		crop_left = bs_read_ue(&bs);
@@ -195,20 +212,26 @@ static int parse_sps_resolution(const uint8_t *sps, size_t len, int *width, int 
 		crop_bottom = bs_read_ue(&bs);
 	}
 
-	/* Calculate resolution */
-	int w = pic_width_in_mbs * 16;
-	int h = (2 - frame_mbs_only) * pic_height_in_map_units * 16;
-
-	/* Apply cropping (simplified - assumes 4:2:0) */
-	w -= (crop_left + crop_right) * 2;
-	h -= (crop_top + crop_bottom) * 2 * (2 - frame_mbs_only);
-
-	/* Sanity check - minimum 64x64 to reject garbage data */
-	if (w < 64 || w > 8192 || h < 64 || h > 8192)
+	if (bs.overrun)
 		return -1;
 
-	*width = w;
-	*height = h;
+	/*
+	 * Calculate resolution in 64 bits: every input is < 2^32, so these
+	 * can't overflow, and the range check below rejects garbage.
+	 */
+	int64_t w = (int64_t)pic_width_in_mbs * 16;
+	int64_t h = (int64_t)(2 - frame_mbs_only) * pic_height_in_map_units * 16;
+
+	/* Apply cropping (simplified - assumes 4:2:0) */
+	w -= ((int64_t)crop_left + crop_right) * 2;
+	h -= ((int64_t)crop_top + crop_bottom) * 2 * (2 - frame_mbs_only);
+
+	/* Sanity check - minimum 64x64 to reject garbage data */
+	if (w < 64 || w > SPS_MAX_DIM || h < 64 || h > SPS_MAX_DIM)
+		return -1;
+
+	*width = (int)w;
+	*height = (int)h;
 
 	return 0;
 }
@@ -477,7 +500,7 @@ static int extract_h265_sps_params(const uint8_t *sps_nal, size_t len,
 
 	/* conformance_window_flag (1 bit) */
 	int conformance_window_flag = bs_read_bit(&bs);
-	int crop_left = 0, crop_right = 0, crop_top = 0, crop_bottom = 0;
+	uint32_t crop_left = 0, crop_right = 0, crop_top = 0, crop_bottom = 0;
 	if (conformance_window_flag) {
 		crop_left = bs_read_ue(&bs);
 		crop_right = bs_read_ue(&bs);
@@ -489,14 +512,18 @@ static int extract_h265_sps_params(const uint8_t *sps_nal, size_t len,
 	int sub_width_c = (chroma_format_idc == 1 || chroma_format_idc == 2) ? 2 : 1;
 	int sub_height_c = (chroma_format_idc == 1) ? 2 : 1;
 
-	/* Apply conformance window cropping */
-	int w = pic_width - sub_width_c * (crop_left + crop_right);
-	int h = pic_height - sub_height_c * (crop_top + crop_bottom);
+	/* Truncated SPS: keep profile/level, skip resolution */
+	if (bs.overrun)
+		return 1;
+
+	/* Apply conformance window cropping (64-bit: inputs are < 2^32) */
+	int64_t w = (int64_t)pic_width - sub_width_c * ((int64_t)crop_left + crop_right);
+	int64_t h = (int64_t)pic_height - sub_height_c * ((int64_t)crop_top + crop_bottom);
 
 	/* Sanity check resolution - only set if valid (64x64 to 8192x8192) */
-	if (w >= 64 && w <= 8192 && h >= 64 && h <= 8192) {
-		if (width) *width = w;
-		if (height) *height = h;
+	if (w >= 64 && w <= SPS_MAX_DIM && h >= 64 && h <= SPS_MAX_DIM) {
+		if (width) *width = (int)w;
+		if (height) *height = (int)h;
 	}
 	/* Resolution is optional - profile/level were already extracted successfully */
 
