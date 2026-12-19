@@ -16,6 +16,7 @@ messages/test-packing
 server/jt-server
 server/test-mq
 server/test-mq-mt
+server/test-ws-origin
 server/*.o
 deps/toptalk/*.o
 

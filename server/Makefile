@@ -82,6 +82,7 @@ SOURCES = \
  pcap_buffer.c \
  capabilities.c \
  ws_compress.c \
+ ws_origin.c \
  webrtc_bridge.c \
 
 
@@ -109,6 +110,7 @@ HEADERS = \
  pcap_buffer.h \
  capabilities.h \
  ws_compress.h \
+ ws_origin.h \
  webrtc_bridge.h \
 
 OBJECTS += compute_thread.o
@@ -133,6 +135,7 @@ OBJECTS += intervals_user.o
 OBJECTS += pcap_buffer.o
 OBJECTS += capabilities.o
 OBJECTS += ws_compress.o
+OBJECTS += ws_origin.o
 OBJECTS += webrtc_bridge.o
 
 
@@ -237,14 +240,26 @@ test-slist: test_slist.c slist.o
 test-pcap: test_pcap_buffer.c pcap_buffer.o
 	$(CC) -o test-pcap test_pcap_buffer.c pcap_buffer.o $(CFLAGS) -O0 $(DEFINES) -lpcap -lpthread
 
+test-ws-origin: test_ws_origin.c ws_origin.o
+	$(CC) -o test-ws-origin test_ws_origin.c ws_origin.o $(CFLAGS) -O0 $(DEFINES)
+
 .PHONY: test
-test: test-mq test-mq-mt test-multi-mq test-slist test-pcap
+test: test-mq test-mq-mt test-multi-mq test-slist test-pcap test-ws-origin
 	./test-mq >/dev/null
 	./test-mq-mt
 	./test-multi-mq >/dev/null
 	./test-slist
 	./test-pcap
+	./test-ws-origin
 	@echo -e "Test OK\n"
+
+# Integration tests run a real jt-server, which needs capture privileges.
+.PHONY: check-caps
+check-caps: jt-server
+	@if ! getcap ./jt-server | grep cap_net_raw | grep -q cap_net_admin; then \
+		echo "Grant caps first: sudo setcap 'cap_net_raw,cap_net_admin,cap_sys_nice+ep' ./jt-server"; \
+		exit 1; \
+	fi
 
 # Integration test for dynamic interface list (issue #51).
 # Requires:
@@ -254,34 +269,28 @@ test: test-mq test-mq-mt test-multi-mq test-slist test-pcap
 # AddressSanitizer is enabled by the default debug CFLAGS; the test scans the
 # server log for ASan errors before reporting success.
 .PHONY: test-iface-recovery
-test-iface-recovery: jt-server
-	@if ! getcap ./jt-server | grep -q cap_net_raw; then \
-		echo "Grant caps first: sudo setcap 'cap_net_raw,cap_net_admin,cap_sys_nice+ep' ./jt-server"; \
-		exit 1; \
-	fi
+test-iface-recovery: jt-server check-caps
 	python3 ./test-iface-recovery.py --binary ./jt-server
 
 # Integration test for netem rate-limit (issue #24). Verifies that set_netem
 # applies the kernel rate via TCA_NETEM_RATE and round-trips through the
 # websocket protocol. Same runtime requirements as test-iface-recovery.
 .PHONY: test-rate-limit
-test-rate-limit: jt-server
-	@if ! getcap ./jt-server | grep -q cap_net_admin; then \
-		echo "Grant caps first: sudo setcap 'cap_net_raw,cap_net_admin,cap_sys_nice+ep' ./jt-server"; \
-		exit 1; \
-	fi
+test-rate-limit: jt-server check-caps
 	python3 ./test-rate-limit.py --binary ./jt-server
 
 # Integration test: malformed client messages must not crash the server,
 # and set_netem must honour the interface allowlist. Same runtime
 # requirements as test-iface-recovery.
 .PHONY: test-malformed-messages
-test-malformed-messages: jt-server
-	@if ! getcap ./jt-server | grep -q cap_net_raw; then \
-		echo "Grant caps first: sudo setcap 'cap_net_raw,cap_net_admin,cap_sys_nice+ep' ./jt-server"; \
-		exit 1; \
-	fi
+test-malformed-messages: jt-server check-caps
 	python3 ./test-malformed-messages.py --binary ./jt-server
+
+# Integration test: websockets from other sites' pages are refused (see
+# ws_origin.h).
+.PHONY: test-ws-origin-server
+test-ws-origin-server: jt-server check-caps
+	python3 ./test-ws-origin.py --binary ./jt-server
 
 # Performance benchmark target - builds with optimization and SPEED_TEST
 # Uses high stale threshold (1M) so consumers don't get marked stale during benchmark
@@ -307,16 +316,17 @@ SANITIZER_FLAGS = -fsanitize=address -fno-omit-frame-pointer -g -O1
 test-asan: clean
 	@echo "Building and running tests with AddressSanitizer..."
 	$(MAKE) CFLAGS="$(CFLAGS) $(SANITIZER_FLAGS)" LDFLAGS="$(LDFLAGS) $(SANITIZER_FLAGS)" \
-		test-mq test-mq-mt test-multi-mq test-slist test-pcap
+		test-mq test-mq-mt test-multi-mq test-slist test-pcap test-ws-origin
 	ASAN_OPTIONS=detect_leaks=0 ./test-mq >/dev/null
 	ASAN_OPTIONS=detect_leaks=0 ./test-mq-mt
 	ASAN_OPTIONS=detect_leaks=0 ./test-multi-mq >/dev/null
 	ASAN_OPTIONS=detect_leaks=0 ./test-slist
 	ASAN_OPTIONS=detect_leaks=0 ./test-pcap
+	ASAN_OPTIONS=detect_leaks=0 ./test-ws-origin
 	@echo "ASan tests passed!"
 
 .PHONY: clean
 clean:
 	rm $(PROG) *.o || true
-	rm test-mq test-mq-mt test-multi-mq test-pcap bench-mq-mt || true
+	rm test-mq test-mq-mt test-multi-mq test-pcap test-ws-origin bench-mq-mt || true
 	rm *.gcno *.gcov *.gcda || true

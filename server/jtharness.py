@@ -93,7 +93,7 @@ class ServerLog:
 
 
 @asynccontextmanager
-async def server(binary, port, allowed, tag):
+async def server(binary, port, allowed, tag, extra_args=()):
     """Start jt-server; yield (ServerLog, proc); stop it on exit.
 
     On a clean exit from the block the server is stopped with SIGINT and any
@@ -107,7 +107,7 @@ async def server(binary, port, allowed, tag):
     env = os.environ.copy()
     env.setdefault("ASAN_OPTIONS", "detect_leaks=1:halt_on_error=0:exitcode=23")
     with open(log.path, "w") as out:
-        proc = subprocess.Popen([binary, "-p", str(port), "-a", allowed],
+        proc = subprocess.Popen([binary, "-p", str(port), "-a", allowed, *extra_args],
                                 stdout=out, stderr=subprocess.STDOUT, env=env,
                                 preexec_fn=os.setpgrp)
     try:
@@ -128,7 +128,8 @@ async def server(binary, port, allowed, tag):
         raise SanitizerError(report)
 
 
-def ws_connect(port):
-    """Open a websocket to jt-server using its subprotocol."""
+def ws_connect(port, origin=None):
+    """Open a websocket to jt-server using its subprotocol, sending an
+    Origin header only if one is given (as a browser would)."""
     return websockets.connect(f"ws://localhost:{port}/", subprotocols=["jittertrap"],
-                              compression=None)
+                              compression=None, origin=origin)

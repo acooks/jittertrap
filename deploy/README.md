@@ -174,7 +174,9 @@ sudo certbot --nginx -d jittertrap.example.com      # obtain a cert + 80->443 re
 sudo nginx -t && sudo systemctl reload nginx
 ```
 
-The essential detail is proxying the websocket `Upgrade`:
+The essential details are proxying the websocket `Upgrade` and passing the
+browser's `Host` through unchanged (see
+[Restrict who can reach it](#restrict-who-can-reach-it)):
 
 ```nginx
 map $http_upgrade $connection_upgrade { default upgrade; '' close; }
@@ -184,6 +186,7 @@ location / {
     proxy_http_version 1.1;
     proxy_set_header   Upgrade    $http_upgrade;
     proxy_set_header   Connection $connection_upgrade;
+    proxy_set_header   Host       $http_host;
     # ...
 }
 ```
@@ -209,6 +212,9 @@ limit access before exposing it:
    block. Browsers send the same credentials with the websocket upgrade, so
    the live feed keeps working.
 
-This limits who can reach JitterTrap, but `jt-server` does not yet check the
-websocket `Origin` header, so a malicious page open in an allowed user's
-browser can still connect to it.
+`jt-server` also refuses websockets opened by pages from other sites, by
+checking that the `Origin` header matches the `Host` header. Pass the
+browser's `Host` through unchanged, as the example does with `$http_host`
+(in Apache, `ProxyPreserveHost On`). If your proxy rewrites it, list the
+address users open with `--allow-origin`, e.g.
+`--allow-origin https://jittertrap.example.com`.
