@@ -132,8 +132,8 @@ struct jt_msg_toptalk
 		uint32_t pps_samples;
 		uint32_t pps_mean;           /* Mean PPS */
 		uint32_t pps_variance;       /* PPS variance */
-		uint16_t sport;
-		uint16_t dport;
+		uint16_t sport;	/* host byte order */
+		uint16_t dport;	/* host byte order */
 		char src[ADDR_LEN];
 		char dst[ADDR_LEN];
 		char proto[PROTO_LEN];

@@ -1,6 +1,4 @@
 #define _GNU_SOURCE
-#include <net/ethernet.h>
-#include <arpa/inet.h>
 #include <pthread.h>
 
 #include <stdio.h>
@@ -616,9 +614,9 @@ int jt_toptalk_packer(void *data, char **out)
 			                    json_integer(tt_msg->flows[i].audio_bitrate_kbps));
 		}
 		json_object_set_new(flows[i], "sport",
-		                    json_integer(ntohs(tt_msg->flows[i].sport)));
+		                    json_integer(tt_msg->flows[i].sport));
 		json_object_set_new(flows[i], "dport",
-		                    json_integer(ntohs(tt_msg->flows[i].dport)));
+		                    json_integer(tt_msg->flows[i].dport));
 		json_object_set_new(flows[i], "src",
 		                    json_string(tt_msg->flows[i].src));
 		json_object_set_new(flows[i], "dst",

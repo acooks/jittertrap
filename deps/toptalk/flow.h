@@ -120,8 +120,8 @@ struct flow {
 			struct in6_addr dst_ip6;
 		};
 	};
-	uint16_t sport;
-	uint16_t dport;
+	uint16_t sport;	/* host byte order */
+	uint16_t dport;	/* host byte order */
 	uint16_t proto;
 	uint8_t tclass;
 };
