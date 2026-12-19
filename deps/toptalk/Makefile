@@ -65,9 +65,14 @@ CFLAGS_HARDENED = \
  -Warray-bounds \
  -Wstringop-overflow
 
-# Enable SSE4.2 for hardware-accelerated CRC32C hash function (if available)
-# Falls back to software implementation on CPUs without SSE4.2
+# Use the SSE4.2 CRC32C instruction for the flow hash when targeting x86-64,
+# so x86-64 builds need an SSE4.2 CPU (Intel from 2008, AMD from 2011).
+# Other targets (arm64, ...) compile the portable hash instead.
+# debian/control makes the amd64 package Pre-Depend on sse4.2-support because of
+# this flag; drop that when the flag goes.
+ifneq ($(findstring x86_64,$(shell $(CC) -dumpmachine)),)
 CFLAGS_SIMD = -msse4.2
+endif
 
 ifeq ($(BUILD_TYPE),release)
 CFLAGS_OPT = -O2 -D_FORTIFY_SOURCE=2
