@@ -23,6 +23,7 @@ Vcs-Browser: https://github.com/acooks/jittertrap
 
 Package: jittertrap
 Architecture: any
+Pre-Depends: sse4.2-support [amd64]
 Depends: ${misc:Depends},
          ${shlibs:Depends},
          adduser

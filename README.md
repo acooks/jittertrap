@@ -46,7 +46,7 @@ Please use [GitHub Discussions](https://github.com/acooks/jittertrap/discussions
 
 ## Installing JitterTrap
 
-[Releases](https://github.com/acooks/jittertrap/releases) carry `.deb` packages for Ubuntu 22.04, 24.04 and 26.04 and Debian 12 and 13, on amd64 and arm64. Download the one for your system and install it with apt, which pulls in the dependencies:
+[Releases](https://github.com/acooks/jittertrap/releases) carry `.deb` packages for Ubuntu 22.04, 24.04 and 26.04 and Debian 12 and 13, on amd64 (which needs a CPU with SSE4.2) and arm64. Download the one for your system and install it with apt, which pulls in the dependencies:
 
     sudo apt install ./jittertrap_0.09_ubuntu24.04_amd64.deb
 
