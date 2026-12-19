@@ -46,9 +46,16 @@ Please use [GitHub Discussions](https://github.com/acooks/jittertrap/discussions
 
 ## Installing JitterTrap
 
-[Releases](https://github.com/acooks/jittertrap/releases) carry `.deb` packages for Ubuntu 22.04, 24.04 and 26.04 and Debian 12 and 13, on amd64 and arm64. Download the one for your system and install it with apt, which pulls in the dependencies:
+[Releases](https://github.com/acooks/jittertrap/releases) carry packages for x86-64 and 64-bit Arm. Download the one for your system and install it; the package manager pulls in the dependencies.
+
+Ubuntu 22.04, 24.04 and 26.04, Debian 12 and 13:
 
     sudo apt install ./jittertrap_0.09_ubuntu24.04_amd64.deb
+
+Fedora 43 and 44, and Enterprise Linux 9 and 10 (built and tested on AlmaLinux), where EPEL provides libwebsockets:
+
+    sudo dnf install epel-release                    # Enterprise Linux only
+    sudo dnf install ./jittertrap-0.09-1.fc44.x86_64.rpm
 
 The package installs two systemd services and enables neither. Pick one; both listen on port 8080 on every address, so restrict access to that port first:
 
@@ -57,7 +64,7 @@ The package installs two systemd services and enables neither. Pick one; both li
 
 See [deploy/README.md](deploy/README.md) for the capabilities each service needs.
 
-Packages for Fedora and OpenWRT are not available yet; **help with those would be appreciated**.
+Packages for OpenWRT are not available yet; **help with those would be appreciated**.
 
 ## Building JitterTrap
 ### Dependencies
