@@ -7,6 +7,7 @@ TEST_FLOW = test-flow
 TEST_FLOW_KEY = test-flow-key
 TEST_VIDEO = test-video-detect
 TEST_RTSP = test-rtsp-tap
+TEST_PPS = test-pps
 
 # Benchmark targets
 BENCH_DECODE = bench-decode
@@ -131,6 +132,10 @@ $(TEST_RTSP): $(LIB) test_rtsp_tap.c
 	@echo Building $(TEST_RTSP)
 	$(CC) -o $(TEST_RTSP) test_rtsp_tap.c $(LIB) $(LDLIBS) $(LDFLAGS) $(CFLAGS)
 
+$(TEST_PPS): $(LIB) test_pps.c
+	@echo Building $(TEST_PPS)
+	$(CC) -o $(TEST_PPS) test_pps.c timeywimey.c $(LIB) $(LDLIBS) $(LDFLAGS) $(CFLAGS)
+
 # Benchmark targets - built without sanitizers for accurate timing
 # These need a clean library build without ASAN
 BENCH_CFLAGS := -g -O2 -Wall -pedantic -std=c11 $(DEFINES) -fPIC -fno-omit-frame-pointer
@@ -184,7 +189,7 @@ bench-test: $(BENCH_REGRESSION)
 	@./$(BENCH_REGRESSION)
 
 .PHONY: test
-test: $(TEST) $(TEST_RTT) $(TEST_WINDOW) $(TEST_FLOW) $(TEST_FLOW_KEY) $(TEST_VIDEO) $(TEST_RTSP)
+test: $(TEST) $(TEST_RTT) $(TEST_WINDOW) $(TEST_FLOW) $(TEST_FLOW_KEY) $(TEST_VIDEO) $(TEST_RTSP) $(TEST_PPS)
 	@echo "Running RTT unit tests (no root required)..."
 	@./$(TEST_RTT) && echo -e "RTT unit tests OK\n"
 	@echo "Running window unit tests (no root required)..."
@@ -197,6 +202,8 @@ test: $(TEST) $(TEST_RTT) $(TEST_WINDOW) $(TEST_FLOW) $(TEST_FLOW_KEY) $(TEST_VI
 	@./$(TEST_VIDEO) && echo -e "Video detection unit tests OK\n"
 	@echo "Running RTSP tap unit tests (no root required)..."
 	@./$(TEST_RTSP) && echo -e "RTSP tap unit tests OK\n"
+	@echo "Running PPS unit tests (no root required)..."
+	@./$(TEST_PPS) && echo -e "PPS unit tests OK\n"
 	@echo "Running integration test (needs sudo for promiscuous network access)..."
 	@sudo ./$(TEST) && echo -e "Integration test OK\n"
 
@@ -210,6 +217,6 @@ clang-analyze: clean
 
 .PHONY: clean
 clean:
-	rm $(LIB) $(PROG) $(TEST) $(TEST_RTT) $(TEST_WINDOW) $(TEST_FLOW) $(TEST_FLOW_KEY) $(TEST_VIDEO) $(TEST_RTSP) *.o *.a || true
+	rm $(LIB) $(PROG) $(TEST) $(TEST_RTT) $(TEST_WINDOW) $(TEST_FLOW) $(TEST_FLOW_KEY) $(TEST_VIDEO) $(TEST_RTSP) $(TEST_PPS) *.o *.a || true
 	rm $(BENCH_DECODE) $(BENCH_MALLOC) $(BENCH_ROTATION) $(BENCH_SORT) $(BENCH_REGRESSION) || true
 	rm *.gcno *.gcov *.gcda || true

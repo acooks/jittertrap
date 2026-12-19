@@ -157,7 +157,8 @@ struct interval_delta {
 struct flow_hash {
 	struct flow_record f;
 	struct ipg_state ipg;          /* IPG tracking state */
-	uint32_t pkt_count_this_interval;  /* Packet count for PPS calculation */
+	uint32_t pkt_count_this_second;  /* Packets in the current PPS window */
+	uint8_t pps_window_seen;         /* A PPS window boundary has passed */
 	/*
 	 * Per-interval deltas for deferred commit.
 	 * This trades memory (sizeof(interval_delta) * INTERVAL_COUNT per flow)
@@ -562,6 +563,18 @@ static void clear_table(int table_idx)
 	incomplete_flow_tables[table_idx] = NULL;
 }
 
+/*
+ * Packets-per-second samples are counted over their own one-second window.
+ * The display intervals can't be used for this: the smallest one is only a
+ * few milliseconds in jt-server, so its per-interval count is nowhere near a
+ * per-second rate (a 30 pps stream measured as "1 pps").
+ *
+ * The count lives in the flow's reference-table entry, so it relies on the
+ * reference window being at least this long (jt-server uses 1 s).
+ */
+static const struct timeval pps_window = { .tv_sec = 1, .tv_usec = 0 };
+static struct timeval pps_window_end;
+
 /* initialise interval start and end times */
 static void init_intervals(struct timeval now)
 {
@@ -569,6 +582,7 @@ static void init_intervals(struct timeval now)
 		interval_start[i] = now;
 		interval_end[i] = tv_add(interval_start[i], tt_intervals[i]);
 	}
+	pps_window_end = tv_add(now, pps_window);
 }
 
 /* Forward declaration for pps_to_bucket (defined later with other bucket functions) */
@@ -622,32 +636,41 @@ static void compute_window_conditions(int table_idx)
 /* Forward declaration for commit_interval_deltas (defined later) */
 static void commit_interval_deltas(int table_idx);
 
+/* At each one-second boundary, add every flow's packet count for the
+ * second just ended to its PPS histogram. */
+static void sample_pps(struct timeval now)
+{
+	struct flow_hash *iter, *tmp;
+
+	if (tv_cmp(now, pps_window_end) <= 0)
+		return;
+
+	HASH_ITER(r_hh, flow_ref_table, iter, tmp) {
+		uint32_t pps = iter->pkt_count_this_second;
+		/* A flow's first window started part-way through, so its
+		 * count is not a full second's worth: don't sample it. */
+		if (pps > 0 && iter->pps_window_seen) {
+			int bucket = pps_to_bucket(pps);
+			iter->f.pps.pps_hist[bucket]++;
+			iter->f.pps.pps_samples++;
+			iter->f.pps.pps_sum += pps;
+			iter->f.pps.pps_sum_sq += (uint64_t)pps * pps;
+		}
+		iter->pkt_count_this_second = 0;
+		iter->pps_window_seen = 1;
+	}
+	pps_window_end = tv_add(pps_window_end, pps_window);
+}
+
 static void expire_old_interval_tables(struct timeval now)
 {
+	sample_pps(now);
+
 	for (int i = 0; i < INTERVAL_COUNT; i++) {
 		struct timeval interval = tt_intervals[i];
 
 		/* interval elapsed? */
 		if (0 < tv_cmp(now, interval_end[i])) {
-
-			/* For the smallest interval (i=0), update PPS histogram
-			 * for each flow based on packets seen in this interval.
-			 * This gives us the distribution of per-interval packet rates.
-			 */
-			if (i == 0) {
-				struct flow_hash *iter, *tmp;
-				HASH_ITER(r_hh, flow_ref_table, iter, tmp) {
-					uint32_t pps = iter->pkt_count_this_interval;
-					if (pps > 0) {
-						int bucket = pps_to_bucket(pps);
-						iter->f.pps.pps_hist[bucket]++;
-						iter->f.pps.pps_samples++;
-						iter->f.pps.pps_sum += pps;
-						iter->f.pps.pps_sum_sq += (uint64_t)pps * pps;
-					}
-					iter->pkt_count_this_interval = 0;
-				}
-			}
 
 			/* Commit accumulated deltas from ref table to interval table.
 			 * This is where the deferred work happens - once per interval
@@ -1037,8 +1060,8 @@ static void add_flow_to_ref_table(struct flow_pkt *pkt)
 	if (frame_size > fte->f.pkt_size.frame_max)
 		fte->f.pkt_size.frame_max = frame_size;
 
-	/* Track packet count for PPS calculation at interval boundary */
-	fte->pkt_count_this_interval++;
+	/* Count packets for the per-second PPS sample */
+	fte->pkt_count_this_second++;
 
 	totals.bytes += pkt->flow_rec.bytes;
 	assert(totals.bytes >= 0);
@@ -1418,6 +1441,11 @@ void tt_bench_cleanup(void)
 	}
 	flow_ref_table = NULL;
 
+	for (int i = 0; i < INTERVAL_COUNT; i++) {
+		free_flow_table(&incomplete_flow_tables[i]);
+		free_flow_table(&complete_flow_tables[i]);
+	}
+
 	ring_buffer_free();
 	flow_pool_cleanup(&ref_flow_pool);
 	flow_pool_cleanup(&interval_flow_pool);
@@ -1427,6 +1455,27 @@ void tt_bench_cleanup(void)
 void tt_bench_update_stats(struct flow_pkt *pkt)
 {
 	update_stats_tables(pkt);
+}
+
+void tt_bench_start_intervals(struct timeval now)
+{
+	init_intervals(now);
+}
+
+void tt_bench_expire_intervals(struct timeval now)
+{
+	expire_old_interval_tables(now);
+}
+
+int tt_bench_get_pps(const struct flow *key, struct flow_pps_info *out)
+{
+	struct flow_hash *fte;
+
+	HASH_FIND(r_hh, flow_ref_table, key, sizeof(struct flow), fte);
+	if (!fte)
+		return -1;
+	*out = fte->f.pps;
+	return 0;
 }
 
 #define DEBUG 1
