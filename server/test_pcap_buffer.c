@@ -16,6 +16,8 @@
 #include <time.h>
 #include <sys/time.h>
 #include <sys/stat.h>
+#include <pthread.h>
+#include <stdatomic.h>
 #include <pcap/pcap.h>
 
 #include "pcap_buffer.h"
@@ -1114,7 +1116,7 @@ int test_clear(void)
 	assert(stats.total_packets == 3);
 
 	/* Clear */
-	pcap_buf_clear();
+	pcap_buf_reset(DLT_EN10MB);
 
 	/* Verify cleared */
 	err = pcap_buf_get_stats(&stats);
@@ -1144,7 +1146,7 @@ int test_datalink_set(void)
 	assert(err == 0);
 
 	/* Set different datalink type */
-	pcap_buf_set_datalink(DLT_LINUX_SLL);
+	pcap_buf_reset(DLT_LINUX_SLL);
 
 	err = pcap_buf_get_config(&read_cfg);
 	assert(err == 0);
@@ -1413,7 +1415,7 @@ int test_sequential_captures(void)
 	assert(result1.packet_count == 3);
 
 	/* Clear buffer for fresh second capture */
-	pcap_buf_clear();
+	pcap_buf_reset(DLT_EN10MB);
 
 	/* After write_file, state returns to RECORDING automatically */
 	assert(pcap_buf_get_state() == PCAP_BUF_STATE_RECORDING);
@@ -1598,6 +1600,203 @@ int test_ops_before_init(void)
  * Main
  */
 
+/*
+ * Data pool tests: packet bytes written to the pcap must be the bytes that
+ * were stored, however the pool wraps or empties.
+ */
+
+/*
+ * small_config()'s data pool: what alloc_storage() in pcap_buffer.c leaves
+ * after the entry array (max/64 entries; 64 KB is above the 1000 minimum).
+ */
+static uint32_t small_config_pool_size(void)
+{
+	const uint32_t mem = small_config().max_memory_bytes;
+	return mem - (mem / 64) * sizeof(struct pcap_buf_entry);
+}
+
+/* Store a packet of len bytes, all set to tag, stamped sec/usec */
+static int store_tagged(uint32_t len, uint8_t tag, time_t sec, suseconds_t usec)
+{
+	struct pcap_pkthdr hdr = make_pkthdr(len, sec, usec);
+	uint8_t *data = malloc(len);
+	int err;
+
+	assert(data);
+	memset(data, tag, len);
+	err = pcap_buf_store_packet(&hdr, data);
+	free(data);
+	return err;
+}
+
+/*
+ * Trigger, write the file and check that every packet in it carries the tag
+ * its usec timestamp says it should, at the length tag_len() gives.
+ * Returns the number of packets in the file.
+ */
+static int write_and_check_tags(uint32_t (*tag_len)(uint32_t))
+{
+	struct pcap_buf_trigger_result result;
+	char errbuf[PCAP_ERRBUF_SIZE];
+	struct pcap_pkthdr *pkt_hdr;
+	const u_char *pkt_data;
+	pcap_t *pd;
+	int n = 0;
+
+	assert(pcap_buf_trigger("tag check") == 0);
+	assert(pcap_buf_write_file(&result) == 0);
+
+	pd = pcap_open_offline(result.filepath, errbuf);
+	assert(pd != NULL);
+	while (pcap_next_ex(pd, &pkt_hdr, &pkt_data) == 1) {
+		uint32_t seq = pkt_hdr->ts.tv_usec;
+
+		assert(pkt_hdr->caplen == tag_len(seq));
+		for (uint32_t b = 0; b < pkt_hdr->caplen; b++) {
+			if (pkt_data[b] != (uint8_t)seq) {
+				fprintf(stderr, "\npacket %u byte %u: 0x%02x, "
+				        "want 0x%02x\n", seq, b, pkt_data[b],
+				        (uint8_t)seq);
+				assert(0);
+			}
+		}
+		n++;
+	}
+	pcap_close(pd);
+	unlink(result.filepath);
+	return n;
+}
+
+static uint32_t varied_len(uint32_t seq)
+{
+	return 60 + (seq * 37) % 1400;
+}
+
+int test_wrap_keeps_packet_data(void)
+{
+	struct pcap_buf_config cfg = small_config();
+	struct pcap_buf_stats stats;
+	time_t now = time(NULL);
+	int n;
+
+	printf("test_wrap_keeps_packet_data... ");
+
+	cfg.post_trigger_sec = 0;
+	assert(pcap_buf_init(&cfg) == 0);
+	assert(pcap_buf_enable() == 0);
+
+	/* Several times the pool, in mixed sizes, so it wraps repeatedly */
+	for (uint32_t seq = 0; seq < 300; seq++)
+		assert(store_tagged(varied_len(seq), (uint8_t)seq, now, seq) == 0);
+
+	assert(pcap_buf_get_stats(&stats) == 0);
+	n = write_and_check_tags(varied_len);
+	assert(n == (int)stats.total_packets);
+	assert(n > 10);
+
+	pcap_buf_destroy();
+	printf("OK\n");
+	return 0;
+}
+
+/* The packet after the gap; the ones before it are GAP_PKT_LEN long */
+#define GAP_SEQ 1000
+#define GAP_PKT_LEN 1000
+
+static uint32_t gap_len(uint32_t seq)
+{
+	return seq == GAP_SEQ ? small_config_pool_size() * 3 / 4 : GAP_PKT_LEN;
+}
+
+int test_store_after_idle_gap(void)
+{
+	struct pcap_buf_config cfg = small_config();
+	const uint32_t pool = small_config_pool_size();
+	struct pcap_buf_stats stats;
+	time_t then = time(NULL) - 2 * cfg.duration_sec;
+
+	printf("test_store_after_idle_gap... ");
+
+	cfg.post_trigger_sec = 0;
+	assert(pcap_buf_init(&cfg) == 0);
+	assert(pcap_buf_enable() == 0);
+
+	/* Fill half the pool, then go quiet for longer than duration_sec */
+	for (uint32_t seq = 0; seq < pool / 2 / GAP_PKT_LEN; seq++)
+		assert(store_tagged(GAP_PKT_LEN, (uint8_t)seq, then, seq) == 0);
+
+	/*
+	 * Every packet above has expired: this one empties the buffer and
+	 * is bigger than the space left after the old write position.
+	 */
+	assert(store_tagged(gap_len(GAP_SEQ), (uint8_t)GAP_SEQ,
+	                    then + 2 * cfg.duration_sec, GAP_SEQ) == 0);
+
+	assert(pcap_buf_get_stats(&stats) == 0);
+	assert(stats.total_packets == 1);
+	assert(stats.oldest_ts_sec == stats.newest_ts_sec);
+	assert(write_and_check_tags(gap_len) == 1);
+
+	pcap_buf_destroy();
+	printf("OK\n");
+	return 0;
+}
+
+static atomic_int storing;
+
+static void *store_loop(void *arg)
+{
+	time_t now = time(NULL);
+
+	(void)arg;
+	for (uint32_t seq = 0; storing; seq = (seq + 1) % 1000000)
+		store_tagged(1500, (uint8_t)seq, now, seq);
+	return NULL;
+}
+
+/*
+ * The capture thread keeps storing while a client changes the memory size
+ * and writes captures.
+ */
+int test_resize_while_storing(void)
+{
+	struct pcap_buf_config cfg = test_config();
+	struct pcap_buf_trigger_result result;
+	struct pcap_buf_stats stats;
+	pthread_t t;
+
+	printf("test_resize_while_storing... ");
+
+	assert(pcap_buf_init(&cfg) == 0);
+	assert(pcap_buf_enable() == 0);
+
+	storing = 1;
+	assert(pthread_create(&t, NULL, store_loop, NULL) == 0);
+	for (int i = 0; i < 200; i++) {
+		cfg.max_memory_bytes = (i % 2 ? 2 : 1) * 1024 * 1024;
+		assert(pcap_buf_set_config(&cfg) == 0);
+		assert(pcap_buf_get_stats(&stats) == 0);
+		usleep(500);
+		if (i % 20 == 0) {
+			assert(pcap_buf_trigger("concurrent") == 0);
+			assert(pcap_buf_write_file(&result) == 0);
+			unlink(result.filepath);
+		}
+	}
+	storing = 0;
+	pthread_join(t, NULL);
+
+	/* Resizing keeps recording, into a usable buffer */
+	assert(pcap_buf_get_state() == PCAP_BUF_STATE_RECORDING);
+	assert(store_tagged(100, 0, time(NULL), 0) == 0);
+	assert(pcap_buf_get_stats(&stats) == 0);
+	assert(stats.total_packets > 0);
+
+	pcap_buf_destroy();
+	printf("OK\n");
+	return 0;
+}
+
 int main(void)
 {
 	printf("=== pcap_buffer comprehensive tests ===\n\n");
@@ -1663,6 +1862,11 @@ int main(void)
 	assert(0 == test_sequential_captures());
 	assert(0 == test_pcap_datalink_in_file());
 	assert(0 == test_store_during_triggered());
+
+	/* Data pool */
+	assert(0 == test_wrap_keeps_packet_data());
+	assert(0 == test_store_after_idle_gap());
+	assert(0 == test_resize_while_storing());
 
 	printf("\n=== All pcap_buffer tests passed ===\n");
 	return 0;
