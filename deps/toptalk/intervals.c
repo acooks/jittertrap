@@ -20,21 +20,27 @@
  * CRC32C Hardware-Accelerated Hash Function
  * ==========================================
  * Uses SSE4.2 CRC32C instructions when available for ~20-30 cycle hash
- * vs ~50 cycles for Jenkins hash. Falls back to Jenkins if SSE4.2 unavailable.
+ * vs ~50 cycles for Jenkins hash.
  *
  * CRC32C is particularly good for network data - designed for error detection
  * in ethernet/SCTP and has excellent distribution properties.
  *
+ * x86-64 only guarantees SSE2, so the build does not assume SSE4.2: only this
+ * function is compiled for it, and the CPU is checked when the hash is used.
+ * Other CPUs, and other architectures, use uthash's Jenkins hash. A process
+ * always uses the same hash, so the choice is consistent within a table.
+ *
  * Must be defined BEFORE including uthash.h to override the default hash.
  */
-#if defined(__SSE4_2__) && defined(__x86_64__)
+#if defined(__x86_64__)
 #include <nmmintrin.h>
 
 /*
  * CRC32C hash for flow keys using SSE4.2 intrinsics.
  * Processes 8 bytes at a time for maximum throughput.
  */
-static inline uint32_t flow_hash_crc32c(const void *key, size_t len)
+__attribute__((target("sse4.2")))
+static uint32_t flow_hash_crc32c(const void *key, size_t len)
 {
 	const uint8_t *data = (const uint8_t *)key;
 	uint64_t h = 0;  /* CRC32C initial value */
@@ -64,10 +70,15 @@ static inline uint32_t flow_hash_crc32c(const void *key, size_t len)
 }
 
 /* Override uthash's default hash function */
-#define HASH_FUNCTION(keyptr, keylen, hashv) \
-	do { (hashv) = flow_hash_crc32c((keyptr), (keylen)); } while (0)
+#define HASH_FUNCTION(keyptr, keylen, hashv)                                  \
+	do {                                                                  \
+		if (__builtin_cpu_supports("sse4.2"))                         \
+			(hashv) = flow_hash_crc32c((keyptr), (keylen));       \
+		else                                                          \
+			HASH_JEN((keyptr), (keylen), (hashv));                \
+	} while (0)
 
-#endif /* __SSE4_2__ && __x86_64__ */
+#endif /* __x86_64__ */
 
 #include "uthash.h"
 
