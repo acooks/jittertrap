@@ -1,27 +1,36 @@
 Source: jittertrap
-Section: web
-Priority: extra
+Section: net
+Priority: optional
 Maintainer: Andrew Cooks <acooks@rationali.st>
-Build-Depends: debhelper (>= 9),
-               libwebsockets-dev (>= 1.6),
-               libnl-3-dev (>=3.2.21),
-               libnl-route-3-dev (>=3.2.21),
-               libnl-genl-3-dev (>=3.2.21),
+Build-Depends: debhelper-compat (= 13),
+               cmake,
+               git,
+               libcap-dev,
                libjansson-dev,
-               pkg-config
-Standards-Version: 3.9.6
-Homepage: http://www.jittertrap.net
+               libncurses-dev,
+               libnl-3-dev,
+               libnl-genl-3-dev,
+               libnl-route-3-dev,
+               libpcap-dev,
+               libssl-dev,
+               libwebsockets-dev,
+               pkgconf,
+               zlib1g-dev
+Standards-Version: 4.6.0
+Homepage: https://github.com/acooks/jittertrap
+Vcs-Git: https://github.com/acooks/jittertrap.git
+Vcs-Browser: https://github.com/acooks/jittertrap
 
 Package: jittertrap
 Architecture: any
 Depends: ${misc:Depends},
          ${shlibs:Depends},
-         libnl-3-200,
-         libnl-route-3-200,
-         libnl-genl-3-200,
-         libwebsockets6,
-         libjansson4
-Description: Network test and measurement for delay-sensitive applications.
- Consists of a back-end server to configure the 'netem' qdisc and capture
- packets, and a browser interface for humans.
-
+         adduser
+Description: network measurement and impairment for delay-sensitive applications
+ JitterTrap measures throughput, packet gaps, jitter and per-flow statistics
+ on a network interface in real time, and can impair traffic with netem
+ (delay, jitter, loss and rate limits) to test how applications cope.
+ .
+ The package contains the jt-server back end, its browser interface and
+ the jittertrap-cli client. It installs two systemd units, jittertrap and
+ jittertrap-monitor (no impairments); neither is enabled on install.
