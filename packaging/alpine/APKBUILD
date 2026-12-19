@@ -1,0 +1,49 @@
+# Maintainer: Andrew Cooks <acooks@rationali.st>
+# Built in place from a checkout with its submodules, by scripts/build-apk.sh,
+# so the version info comes from git. One package, without -openrc and -doc
+# subpackages, so a release download is a single file.
+pkgname=jittertrap
+pkgver=0.09
+pkgrel=0
+pkgdesc="Real-time network jitter, throughput and impairment analysis"
+url="https://github.com/acooks/jittertrap"
+arch="x86_64 aarch64"
+# jittertrap GPL-2.0-only; bundled: libdatachannel and libjuice MPL-2.0,
+# libsrtp and usrsctp BSD-3-Clause, plog and nlohmann-json MIT; web UI:
+# jQuery, Mustache, Bootstrap, cbuffer MIT, d3 ISC, pako MIT AND Zlib,
+# Font Awesome MIT AND OFL-1.1 AND CC-BY-4.0.
+license="GPL-2.0-only AND MPL-2.0 AND BSD-3-Clause AND MIT AND ISC AND Zlib AND OFL-1.1 AND CC-BY-4.0"
+makedepends="cmake git jansson-dev libcap-dev libnl3-dev libpcap-dev
+	libwebsockets-dev linux-headers ncurses-dev openssl-dev perl pkgconf
+	samurai zlib-dev"
+install="$pkgname.pre-install $pkgname.pre-deinstall"
+pkgusers="jittertrap"
+pkggroups="jittertrap"
+# The bundled libdatachannel is private to jt-server: don't let it satisfy
+# other packages' so: dependencies.
+sonameprefix="$pkgname:"
+# The test suite needs root and network namespaces; CI runs it separately.
+options="!check"
+
+builddir="$startdir/../.."
+_make="BUILD_TYPE=release PKGLIBDIR=/usr/lib/jittertrap"
+
+build() {
+	# distclean also drops a bundled libdatachannel built for another system.
+	# One job at a time: the top-level Makefile isn't known to be parallel-
+	# safe (the deb and RPM build it serially too). The bundled libdatachannel
+	# build is parallel itself.
+	make distclean
+	make -j1 $_make
+}
+
+package() {
+	# Installs the private libdatachannel and its licences too.
+	make install DESTDIR="$pkgdir" $_make
+	install -Dm755 deploy/jittertrap.initd "$pkgdir"/etc/init.d/jittertrap
+	ln -s jittertrap "$pkgdir"/etc/init.d/jittertrap-monitor
+	install -Dm644 -t "$pkgdir"/usr/share/doc/$pkgname README.md
+	# debian/copyright also covers the web UI's libraries and fonts, with
+	# the full licence texts.
+	install -Dm644 -t "$pkgdir"/usr/share/licenses/$pkgname LICENSE debian/copyright
+}

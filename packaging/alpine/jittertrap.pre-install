@@ -1,0 +1,7 @@
+#!/bin/sh
+# The account the OpenRC services run as (deploy/jittertrap.sysusers on
+# systemd distributions).
+addgroup -S jittertrap 2>/dev/null
+adduser -S -D -H -h /dev/null -s /sbin/nologin -G jittertrap \
+	-g "JitterTrap network analysis" jittertrap 2>/dev/null
+exit 0

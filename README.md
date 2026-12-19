@@ -57,10 +57,18 @@ Fedora 43 and 44, and Enterprise Linux 9 and 10 (built and tested on AlmaLinux),
     sudo dnf install epel-release                    # Enterprise Linux only
     sudo dnf install ./jittertrap-0.09-1.fc44.x86_64.rpm
 
-The package installs two systemd services and enables neither. Pick one; both listen on port 8080 on every address, so restrict access to that port first:
+Alpine 3.22 to 3.25. The package is signed with a throwaway build key, hence `--allow-untrusted`:
+
+    apk add --allow-untrusted ./jittertrap-0.09-r0_alpine3.25_x86_64.apk
+
+Each package installs two services and enables neither. Pick one; both listen on port 8080 on every address, so restrict access to that port first. With systemd:
 
     sudo systemctl enable --now jittertrap           # measurement and impairments
     sudo systemctl enable --now jittertrap-monitor   # measurement only
+
+With OpenRC (Alpine):
+
+    rc-update add jittertrap && rc-service jittertrap start   # or jittertrap-monitor
 
 See [deploy/README.md](deploy/README.md) for the capabilities each service needs.
 
