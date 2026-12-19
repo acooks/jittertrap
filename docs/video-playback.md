@@ -69,7 +69,7 @@ This removes the libdatachannel dependency and reduces the binary size.
 
 ### libdatachannel
 
-JitterTrap bundles libdatachannel 0.23.3 rather than using system packages because:
+JitterTrap bundles libdatachannel 0.24.9 rather than using system packages because:
 
 1. **Ubuntu 22.04** doesn't have libdatachannel in its repositories
 2. **Fedora's libdatachannel 0.21.x** has a bug where H.265 RTP timestamps are not set correctly, causing playback to freeze
