@@ -110,18 +110,14 @@ assemble-html: createdirs
 	perl -pe 's|##D3-JS##|$(D3_JS)|g' -i ${TPL}
 	perl -pe 's|##PAKO-JS##|$(PAKO_JS)|g' -i ${TPL}
 
+WEB_ROOT = $(abspath ${DESTDIR}$(WEB_SERVER_DOCUMENT_ROOT))
+# Explicit modes, so the service user can read the files whatever the umask
+# (umask 022 covers parent directories that install -d creates).
 install:
-	install -d ${DESTDIR}/var/lib/jittertrap/
-	install -d ${DESTDIR}/var/lib/jittertrap/fonts
-	install -d ${DESTDIR}/var/lib/jittertrap/css
-	install -d ${DESTDIR}/var/lib/jittertrap/js
-	install -d ${DESTDIR}/var/lib/jittertrap/templates
-	install -m 0644 ${OUT}/fonts/* ${DESTDIR}/var/lib/jittertrap/fonts/
-	install -m 0644 ${OUT}/css/* ${DESTDIR}/var/lib/jittertrap/css/
-	install -m 0644 ${OUT}/js/* ${DESTDIR}/var/lib/jittertrap/js/
-	install -m 0644 ${OUT}/templates/* ${DESTDIR}/var/lib/jittertrap/templates/
-	install -m 0644 ${OUT}/index.html ${DESTDIR}/var/lib/jittertrap/
-	install -m 0644 ${OUT}/favicon.svg ${DESTDIR}/var/lib/jittertrap/
+	umask 022 && cd ${OUT} && find . -type d | while read -r d; do \
+		install -d -m 0755 "${WEB_ROOT}/$$d" || exit 1; done
+	cd ${OUT} && find . -type f | while read -r f; do \
+		install -m 0644 "$$f" "${WEB_ROOT}/$$f" || exit 1; done
 
 .PHONY: test
 # Unit tests for the client's pure logic, run under node (no npm needed)

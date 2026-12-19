@@ -25,10 +25,7 @@
 #include "webrtc_bridge.h"
 #endif
 
-#define xstr(s) str(s)
-#define str(s) #s
-
-char *resource_path = xstr(WEB_SERVER_DOCUMENT_ROOT);
+char *resource_path = WEB_SERVER_DOCUMENT_ROOT;
 
 static volatile int force_exit = 0;
 static struct lws_context *context;
@@ -140,7 +137,7 @@ static struct lws_http_mount pcap_mount = {
 static struct lws_http_mount mount = {
         .mount_next             = &pcap_mount,      /* chain to pcap mount */
         .mountpoint             = "/",              /* mountpoint URL */
-        .origin                 = "./mount-origin", /* serve from dir */
+        .origin                 = NULL,             /* resource_path, set in main() */
         .def                    = "index.html",     /* default filename */
         .protocol               = NULL,
         .cgienv                 = NULL,
@@ -204,7 +201,6 @@ int main(int argc, char **argv)
 			break;
 		case 'r':
 			resource_path = optarg;
-			mount.origin = resource_path;
 			break;
 		case 'h':
 		default:
@@ -227,10 +223,16 @@ int main(int argc, char **argv)
 			        "\n"
 			        "Note: The network interface for packet capture is selected\n"
 			        "via the web UI. Use -a to restrict which interfaces are available.\n",
-			        WEB_SERVER_PORT, xstr(WEB_SERVER_DOCUMENT_ROOT));
+			        WEB_SERVER_PORT, WEB_SERVER_DOCUMENT_ROOT);
 			exit(n == 'h' ? 0 : 1);
 		}
 	}
+	/* The server would serve the whole filesystem. */
+	if (resource_path[0] == '\0' || strcmp(resource_path, "/") == 0) {
+		fprintf(stderr, "Error: the resource path (-r) must not be empty or /\n");
+		return 1;
+	}
+	mount.origin = resource_path;
 
 #if !defined(LWS_NO_DAEMONIZE)
 	/*
