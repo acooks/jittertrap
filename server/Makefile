@@ -242,6 +242,14 @@ ifneq ($(INSTALLED_PROG),$(PROG))
 	cp -P --remove-destination $(LIBDATACHANNEL_LIBDIR)/libdatachannel.so.* $(DESTDIR)$(PKGLIBDIR)/
 	chmod 0644 $(DESTDIR)$(PKGLIBDIR)/libdatachannel.so.*
 endif
+ifeq ($(abspath $(LIBDATACHANNEL_DIR)),$(abspath ../deps/libdatachannel/install))
+	# The bundled library's licences, and those of the libraries built into it.
+	umask 022 && install -d -m 0755 $(DESTDIR)$(LICENSEDIR)
+	install -m 0644 ../deps/libdatachannel/LICENSE $(DESTDIR)$(LICENSEDIR)/libdatachannel
+	for f in json/LICENSE.MIT libjuice/LICENSE libsrtp/LICENSE plog/LICENSE usrsctp/LICENSE.md; do \
+		install -m 0644 ../deps/libdatachannel/deps/$$f $(DESTDIR)$(LICENSEDIR)/$${f%%/*} || exit 1; \
+	done
+endif
 
 
 .PHONY: indent

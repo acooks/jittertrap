@@ -30,15 +30,7 @@ deb="$out/jittertrap_${ver}_${ID}${VERSION_ID}_${arch}.deb"
 mkdir -p "$out"
 mv "../jittertrap_${ver}_${arch}.deb" "$deb"
 
-# Smoke test: the package installs, the binary loads its private
-# libdatachannel, and the web root it was built for is populated.
 apt-get install -y --no-install-recommends "$(realpath "$deb")"
-getent passwd jittertrap >/dev/null
-ldd /usr/bin/jt-server | grep -q '=> /usr/lib/jittertrap/libdatachannel'
-if ldd /usr/bin/jt-server /usr/bin/jittertrap-cli | grep 'not found\|libasan'; then
-	exit 1
-fi
-jt-server -h 2>&1 | grep -q '/usr/share/jittertrap/html'
-test -f /usr/share/jittertrap/html/index.html
+scripts/smoke-test.sh /usr/lib/jittertrap
 test "$(dpkg -L jittertrap | grep -c '/systemd/system/jittertrap.*\.service$')" = 2
 echo "OK: $deb"

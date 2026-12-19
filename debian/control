@@ -24,8 +24,7 @@ Vcs-Browser: https://github.com/acooks/jittertrap
 Package: jittertrap
 Architecture: any
 Depends: ${misc:Depends},
-         ${shlibs:Depends},
-         adduser
+         ${shlibs:Depends}
 Description: network measurement and impairment for delay-sensitive applications
  JitterTrap measures throughput, packet gaps, jitter and per-flow statistics
  on a network interface in real time, and can impair traffic with netem

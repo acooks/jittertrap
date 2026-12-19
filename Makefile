@@ -22,6 +22,7 @@ help:
 	@echo "Targets:"
 	@echo "  all                Build everything (default)"
 	@echo "  clean              Remove build artifacts"
+	@echo "  distclean          Also remove the bundled libdatachannel build"
 	@echo "  install            Install to DESTDIR (default: /); run make first"
 	@echo "  test               Run all tests"
 	@echo "  config             Show current build configuration"
@@ -143,6 +144,13 @@ coverage:
 	CFLAGS="-fprofile-arcs -ftest-coverage" $(MAKE) clean test
 	lcov -c --no-external -d server -d cli-client -d messages -o jittertrap.lcov
 
+
+# distclean also removes the bundled libdatachannel build, which clean keeps
+# because it is slow to rebuild. Packages build from here (dh_auto_clean runs
+# distclean when it exists), so they never ship a library built elsewhere.
+.PHONY: distclean
+distclean: clean
+	rm -rf deps/libdatachannel/build deps/libdatachannel/install
 
 .PHONY: clean $(CLEANDIRS)
 clean: $(CLEANDIRS)
