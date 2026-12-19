@@ -26,6 +26,12 @@
  * Test Helper Functions
  */
 
+/* A second ago, so sub-second offsets from it still precede a trigger fired now */
+static time_t a_second_ago(void)
+{
+	return time(NULL) - 1;
+}
+
 /* Create a fake pcap header with specified size and timestamp */
 static struct pcap_pkthdr make_pkthdr(uint32_t caplen, time_t sec, suseconds_t usec)
 {
@@ -784,7 +790,7 @@ int test_write_file(void)
 	uint8_t *data;
 	struct stat st;
 	int err;
-	time_t now = time(NULL);
+	time_t now = a_second_ago();
 
 	printf("test_write_file... ");
 
@@ -845,7 +851,7 @@ int test_write_file_contents(void)
 	char errbuf[PCAP_ERRBUF_SIZE];
 	int packet_count = 0;
 	int err;
-	time_t now = time(NULL);
+	time_t now = a_second_ago();
 
 	printf("test_write_file_contents... ");
 
@@ -1676,7 +1682,7 @@ int test_wrap_keeps_packet_data(void)
 {
 	struct pcap_buf_config cfg = small_config();
 	struct pcap_buf_stats stats;
-	time_t now = time(NULL);
+	time_t now = a_second_ago();
 	int n;
 
 	printf("test_wrap_keeps_packet_data... ");
@@ -1713,7 +1719,7 @@ int test_store_after_idle_gap(void)
 	struct pcap_buf_config cfg = small_config();
 	const uint32_t pool = small_config_pool_size();
 	struct pcap_buf_stats stats;
-	time_t then = time(NULL) - 2 * cfg.duration_sec;
+	time_t then = a_second_ago() - 2 * cfg.duration_sec;
 
 	printf("test_store_after_idle_gap... ");
 
