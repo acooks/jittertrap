@@ -9,7 +9,7 @@ DEFINES = \
  -DMAX_IFACE_LEN=$(MAX_IFACE_LEN) \
  -DSAMPLE_PERIOD_US=$(SAMPLE_PERIOD_US) \
  -DWEB_SERVER_PORT=$(WEB_SERVER_PORT) \
- -DWEB_SERVER_DOCUMENT_ROOT=$(WEB_SERVER_DOCUMENT_ROOT) \
+ -DWEB_SERVER_DOCUMENT_ROOT=\"$(WEB_SERVER_DOCUMENT_ROOT)\" \
  -DALLOWED_IFACES=$(ALLOWED_IFACES) \
  -DRT_CPU=$(RT_CPU) \
  -DRT_CPU_TOPTALK=$(RT_CPU_TOPTALK) \
@@ -200,10 +200,11 @@ all: $(PROG) Makefile ../make.config
 	@echo Allowed Interfaces: $(ALLOWED_IFACES)
 	@echo -----------------------------------
 
-%.o: %.c %.h Makefile ../make.config make.config
+%.o: %.c %.h
 	$(COMPILE.c) $(DEFINES) $< -o $@
 
-$(OBJECTS): $(LIBDATACHANNEL_LIB)
+# Every object, with or without a header, takes its defines from the config.
+$(OBJECTS): $(LIBDATACHANNEL_LIB) $(MAKEDEPENDS) make.config
 
 $(PROG): $(OBJECTS) $(TOPTALK_LIB) $(MESSAGES)
 	$(CC) $(OBJECTS) $(INCLUDES) $(TOPTALK_LIB) $(MESSAGES) -o $(PROG) $(CFLAGS) $(LDFLAGS) $(DEFINES) $(PKGCONFIG_LIBNL)
