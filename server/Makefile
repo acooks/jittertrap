@@ -35,14 +35,8 @@ endif
 #    doesn't call emplaceRtpConfig(), breaking H.265 RTP timestamps
 #    (fixed in v0.23.0 via PR #1370)
 #
-# To build the bundled library (one-time setup):
-#   cd deps/libdatachannel
-#   git submodule update --init --recursive
-#   mkdir build && cd build
-#   cmake .. -DCMAKE_BUILD_TYPE=Release \
-#            -DCMAKE_INSTALL_PREFIX=../install \
-#            -DNO_WEBSOCKET=ON -DNO_EXAMPLES=ON -DNO_TESTS=ON
-#   make -j && make install
+# The top-level make builds the bundled library (`make deps-libdatachannel`)
+# and rebuilds it when the submodule moves to another commit.
 #
 # To use system libdatachannel instead (if >= 0.23.0):
 #   make LIBDATACHANNEL_DIR=/usr
@@ -54,9 +48,12 @@ LIBDATACHANNEL_CFLAGS = -I$(LIBDATACHANNEL_DIR)/include
 # Check for lib64 first (Fedora/RHEL), then lib (Ubuntu/Debian)
 LIBDATACHANNEL_LIBDIR := $(shell if [ -d "$(LIBDATACHANNEL_DIR)/lib64" ]; then echo "$(LIBDATACHANNEL_DIR)/lib64"; else echo "$(LIBDATACHANNEL_DIR)/lib"; fi)
 LIBDATACHANNEL_LDFLAGS = -L$(LIBDATACHANNEL_LIBDIR) -Wl,-rpath,$(LIBDATACHANNEL_LIBDIR) -ldatachannel
+# Rebuild when the library changes: a new version may change its ABI
+LIBDATACHANNEL_LIB = $(wildcard $(LIBDATACHANNEL_LIBDIR)/libdatachannel.so)
 else
 LIBDATACHANNEL_CFLAGS =
 LIBDATACHANNEL_LDFLAGS =
+LIBDATACHANNEL_LIB =
 endif
 
 SOURCES = \
@@ -205,6 +202,8 @@ all: $(PROG) Makefile ../make.config
 
 %.o: %.c %.h Makefile ../make.config make.config
 	$(COMPILE.c) $(DEFINES) $< -o $@
+
+$(OBJECTS): $(LIBDATACHANNEL_LIB)
 
 $(PROG): $(OBJECTS) $(TOPTALK_LIB) $(MESSAGES)
 	$(CC) $(OBJECTS) $(INCLUDES) $(TOPTALK_LIB) $(MESSAGES) -o $(PROG) $(CFLAGS) $(LDFLAGS) $(DEFINES) $(PKGCONFIG_LIBNL)
