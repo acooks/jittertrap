@@ -70,7 +70,6 @@ class NagleDelayedAckServer:
     def __init__(self, args: argparse.Namespace):
         self.args = args
         self.server_socket = None
-        self.running = True
 
     def setup(self) -> None:
         """Initialize server socket."""
@@ -100,39 +99,43 @@ class NagleDelayedAckServer:
             logging.warning("TCP_QUICKACK not available on this platform")
             return False
 
-    def run(self) -> None:
-        """Main execution loop."""
+    def run(self) -> int:
+        """Serve one client session (the test runner waits for us). Returns exit code."""
         self.setup()
+        received = 0
 
         try:
-            while self.running:
-                logging.info("Waiting for client connection...")
-                try:
-                    client_socket, addr = self.server_socket.accept()
-                except OSError:
-                    break
+            logging.info("Waiting for client connection...")
+            try:
+                client_socket, addr = self.server_socket.accept()
+            except OSError:
+                return 1
 
-                logging.info(f"Client connected from {addr[0]}:{addr[1]}")
+            logging.info(f"Client connected from {addr[0]}:{addr[1]}")
 
-                if self.args.quickack:
-                    if self.enable_quickack(client_socket):
-                        logging.info("TCP_QUICKACK enabled - ACKs sent immediately")
+            if self.args.quickack:
+                if self.enable_quickack(client_socket):
+                    logging.info("TCP_QUICKACK enabled - ACKs sent immediately")
 
-                self.handle_client(client_socket)
+            received = self.handle_client(client_socket)
 
         except KeyboardInterrupt:
             logging.info("Interrupted by user")
         finally:
             self.cleanup()
 
-    def handle_client(self, client_socket: socket.socket) -> None:
-        """Handle a single client connection."""
+        logging.info("Self-check results:")
+        logging.info(f"  [{'PASS' if received else 'FAIL'}] Data received: {format_bytes(received)}")
+        return 0 if received else 1
+
+    def handle_client(self, client_socket: socket.socket) -> int:
+        """Handle a single client connection. Returns bytes received."""
         total_bytes = 0
         recv_count = 0
         start_time = time.monotonic()
 
         try:
-            while self.running:
+            while True:
                 # Re-enable quickack each recv (it's a one-shot on Linux)
                 if self.args.quickack:
                     self.enable_quickack(client_socket)
@@ -164,6 +167,7 @@ class NagleDelayedAckServer:
                              f"avg size: {avg_size:.0f} bytes, "
                              f"duration: {elapsed:.1f}s")
             client_socket.close()
+        return total_bytes
 
     def cleanup(self) -> None:
         """Clean up resources."""
@@ -178,8 +182,7 @@ def main() -> int:
 
     try:
         server = NagleDelayedAckServer(args)
-        server.run()
-        return 0
+        return server.run()
     except Exception as e:
         logging.error(f"Error: {e}")
         return 1
