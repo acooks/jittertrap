@@ -41,13 +41,22 @@ endif
 # To use system libdatachannel instead (if >= 0.23.0):
 #   make LIBDATACHANNEL_DIR=/usr
 #
+# A libdatachannel outside /usr (e.g. the bundled one) is private: make install
+# copies it to PKGLIBDIR, with a jt-server.install whose rpath points there.
+# Rpaths are absolute: the loader ignores $ORIGIN for binaries with file caps.
+#
 ifeq ($(ENABLE_WEBRTC_PLAYBACK), 1)
 DEFINES += -DENABLE_WEBRTC_PLAYBACK
-LIBDATACHANNEL_DIR ?= $(shell pwd)/../deps/libdatachannel/install
+LIBDATACHANNEL_DIR ?= $(abspath ../deps/libdatachannel/install)
 LIBDATACHANNEL_CFLAGS = -I$(LIBDATACHANNEL_DIR)/include
 # Check for lib64 first (Fedora/RHEL), then lib (Ubuntu/Debian)
 LIBDATACHANNEL_LIBDIR := $(shell if [ -d "$(LIBDATACHANNEL_DIR)/lib64" ]; then echo "$(LIBDATACHANNEL_DIR)/lib64"; else echo "$(LIBDATACHANNEL_DIR)/lib"; fi)
-LIBDATACHANNEL_LDFLAGS = -L$(LIBDATACHANNEL_LIBDIR) -Wl,-rpath,$(LIBDATACHANNEL_LIBDIR) -ldatachannel
+LIBDATACHANNEL_LDFLAGS = -L$(LIBDATACHANNEL_LIBDIR) -ldatachannel
+ifneq ($(abspath $(LIBDATACHANNEL_DIR)),/usr)
+INSTALLED_PROG = $(PROG).install
+RPATH_FLAGS = -Wl,-rpath,$(LIBDATACHANNEL_LIBDIR)
+$(INSTALLED_PROG): RPATH_FLAGS = -Wl,-rpath,$(PKGLIBDIR)
+endif
 # Rebuild when the library changes: a new version may change its ABI
 LIBDATACHANNEL_LIB = $(wildcard $(LIBDATACHANNEL_LIBDIR)/libdatachannel.so)
 else
@@ -55,6 +64,7 @@ LIBDATACHANNEL_CFLAGS =
 LIBDATACHANNEL_LDFLAGS =
 LIBDATACHANNEL_LIB =
 endif
+INSTALLED_PROG ?= $(PROG)
 
 SOURCES = \
  server-main.c \
@@ -191,7 +201,7 @@ CFLAGS :=  -W -Wall -pedantic -Wformat-security -std=c11 -g $(CFLAGS_OPT) -pthre
 LDFLAGS := -lwebsockets -ljansson -lm -lpcap -lrt -lcap -lz $(LDFLAGS_SANITIZER) $(LIBDATACHANNEL_LDFLAGS) $(LDFLAGS)
 
 .PHONY: all
-all: $(PROG) Makefile ../make.config
+all: $(PROG) $(INSTALLED_PROG) Makefile ../make.config
 	@echo -----------------------------------
 	@echo Build type: $(BUILD_TYPE)
 	@echo Sample period: $(SAMPLE_PERIOD_US)us
@@ -206,8 +216,32 @@ all: $(PROG) Makefile ../make.config
 # Every object, with or without a header, takes its defines from the config.
 $(OBJECTS): $(LIBDATACHANNEL_LIB) $(MAKEDEPENDS) make.config
 
-$(PROG): $(OBJECTS) $(TOPTALK_LIB) $(MESSAGES)
-	$(CC) $(OBJECTS) $(INCLUDES) $(TOPTALK_LIB) $(MESSAGES) -o $(PROG) $(CFLAGS) $(LDFLAGS) $(DEFINES) $(PKGCONFIG_LIBNL)
+# Relink the installed binary when PKGLIBDIR (its rpath) changes: make tracks
+# files, not variables. The shell writes the stamp, because make -q
+# (check-install) would run $(file >).
+ifneq ($(file <.pkglibdir),$(PKGLIBDIR))
+.PHONY: .pkglibdir
+endif
+.pkglibdir:
+	@printf '%s\n' '$(PKGLIBDIR)' > $@
+$(PROG).install: .pkglibdir
+
+$(PROG) $(PROG).install: $(OBJECTS) $(TOPTALK_LIB) $(MESSAGES)
+	$(CC) $(OBJECTS) $(INCLUDES) $(TOPTALK_LIB) $(MESSAGES) -o $@ $(CFLAGS) $(LDFLAGS) $(RPATH_FLAGS) $(DEFINES) $(PKGCONFIG_LIBNL)
+
+.PHONY: check-install install
+check-install:
+	@$(MAKE) -q $(INSTALLED_PROG) || { echo "make install: run make first"; exit 1; }
+
+# --remove-destination gives a reinstalled library a new inode rather than
+# rewriting one a running server has mapped.
+install: check-install
+	umask 022 && install -D -m 0755 $(INSTALLED_PROG) $(DESTDIR)$(BINDIR)/$(PROG)
+ifneq ($(INSTALLED_PROG),$(PROG))
+	umask 022 && install -d -m 0755 $(DESTDIR)$(PKGLIBDIR)
+	cp -P --remove-destination $(LIBDATACHANNEL_LIBDIR)/libdatachannel.so.* $(DESTDIR)$(PKGLIBDIR)/
+	chmod 0644 $(DESTDIR)$(PKGLIBDIR)/libdatachannel.so.*
+endif
 
 
 .PHONY: indent
@@ -327,6 +361,6 @@ test-asan: clean
 
 .PHONY: clean
 clean:
-	rm $(PROG) *.o || true
+	rm $(PROG) $(PROG).install .pkglibdir *.o || true
 	rm test-mq test-mq-mt test-multi-mq test-pcap test-ws-origin bench-mq-mt || true
 	rm *.gcno *.gcov *.gcda || true

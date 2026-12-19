@@ -92,6 +92,12 @@ Build:
 
 Run `make help` to see build configuration options, or `make config` to see current settings.
 
+Install (to `/usr/bin`, `/usr/share/jittertrap/html` and, for the bundled libdatachannel, `/usr/lib/jittertrap`):
+
+    sudo make install
+
+`make install` only copies what `make` built, and stops if that is missing or out of date. Give it the same settings you gave `make` (for example `sudo make install WEB_SERVER_DOCUMENT_ROOT=/srv/jittertrap`): apart from `PKGLIBDIR`, it does not check them.
+
 ### WebRTC Video Playback
 
 WebRTC video playback is enabled by default. JitterTrap bundles [libdatachannel](https://github.com/paullouisageneau/libdatachannel) 0.23+ which is built automatically on first compile.

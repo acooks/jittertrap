@@ -31,6 +31,14 @@ jobs:
     - name: make
       run: make
 
+    - name: make install
+      run: |
+          stage="$RUNNER_TEMP/stage"
+          make install DESTDIR="$stage"
+          readelf -d "$stage/usr/bin/jt-server" | grep -q 'runpath: \[/usr/lib/jittertrap\]'
+          ls "$stage"/usr/lib/jittertrap/libdatachannel.so.* "$stage/usr/bin/jittertrap-cli" \
+             "$stage/usr/share/jittertrap/html/index.html"
+
     - name: Run tests
       run: sudo make test
 

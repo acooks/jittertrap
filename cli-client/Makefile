@@ -61,6 +61,13 @@ MESSAGES = ../messages/jt-messages.a
 $(PROG): $(SOURCES) $(HEADERS) $(MESSAGES) $(MAKEDEPENDS)
 	$(CC) $(SOURCES) $(INCLUDES) $(MESSAGES) -o $@ $(CFLAGS) $(LDLIBS) $(LDFLAGS) $(DEFINES)
 
+.PHONY: check-install install
+check-install:
+	@$(MAKE) -q $(PROG) || { echo "make install: run make first"; exit 1; }
+
+install: check-install
+	umask 022 && install -D -m 0755 $(PROG) $(DESTDIR)$(BINDIR)/$(PROG)
+
 
 .PHONY: indent
 indent:
