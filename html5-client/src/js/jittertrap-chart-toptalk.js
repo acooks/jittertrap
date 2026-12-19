@@ -6,6 +6,12 @@
 ((my) => {
   'use strict';
 
+  /*
+   * Flow keys derive from server data (validated in core.msgToFlows);
+   * still escape them where they go into HTML or selectors.
+   */
+  const byFkey = (cls, fkey) => `${cls}[data-fkey="${CSS.escape(fkey)}"]`;
+
   my.charts.toptalk = {};
 
   const chartData = [];
@@ -1154,6 +1160,7 @@
 
     /* Create expandable video details row */
     const createVideoDetailsRow = (fkey, flowData) => {
+      const fkeyAttr = Mustache.escape(fkey);
       const codec = VIDEO_CODECS[flowData.video_codec] || 'Unknown';
       const type = VIDEO_TYPES[flowData.video_type] || 'Unknown';
       const source = CODEC_SOURCES[flowData.video_codec_source] || 'Unknown';
@@ -1195,9 +1202,9 @@
             <span class="video-label">SSRC:</span>
             <span class="video-value">0x${(flowData.video_ssrc || 0).toString(16).toUpperCase()}</span>
             <span class="video-label">Jitter:</span>
-            <span class="video-value video-jitter" data-fkey="${fkey}">${formatVideoJitter(flowData.video_jitter_us)}</span>
+            <span class="video-value video-jitter" data-fkey="${fkeyAttr}">${formatVideoJitter(flowData.video_jitter_us)}</span>
             <span class="video-label">Seq Loss:</span>
-            <span class="video-value video-seq-loss" data-fkey="${fkey}">${flowData.video_seq_loss || 0}</span>
+            <span class="video-value video-seq-loss" data-fkey="${fkeyAttr}">${flowData.video_seq_loss || 0}</span>
           </div>`;
         /* Add jitter histogram visualization */
         detailsHtml += createJitterHistogram(flowData.video_jitter_hist);
@@ -1205,7 +1212,7 @@
         detailsHtml += `
           <div class="video-details-row">
             <span class="video-label">CC Errors:</span>
-            <span class="video-value video-cc-errors" data-fkey="${fkey}">${flowData.video_cc_errors || 0}</span>
+            <span class="video-value video-cc-errors" data-fkey="${fkeyAttr}">${flowData.video_cc_errors || 0}</span>
             <span class="video-label">Frames:</span>
             <span class="video-value">${flowData.video_frames || 0}</span>
           </div>`;
@@ -1213,7 +1220,7 @@
 
       detailsHtml += `
           <div class="video-details-row video-actions">
-            <button class="btn btn-sm btn-success webrtc-btn" data-fkey="${fkey}">
+            <button class="btn btn-sm btn-success webrtc-btn" data-fkey="${fkeyAttr}">
               <i class="fas fa-play"></i> Play Video
             </button>
           </div>
@@ -1251,6 +1258,7 @@
     };
 
     const createAudioDetailsRow = (fkey, flowData) => {
+      const fkeyAttr = Mustache.escape(fkey);
       const codec = AUDIO_CODECS[flowData.audio_codec] || 'Unknown';
       const sampleRate = getAudioSampleRate(flowData.audio_codec, flowData.audio_sample_rate);
       /* Audio jitter from server (if tracked) */
@@ -1270,11 +1278,11 @@
           </div>
           <div class="audio-details-row">
             <span class="audio-label">Bitrate:</span>
-            <span class="audio-value audio-bitrate" data-fkey="${fkey}">${audioBitrate}</span>
+            <span class="audio-value audio-bitrate" data-fkey="${fkeyAttr}">${audioBitrate}</span>
             <span class="audio-label">Jitter:</span>
-            <span class="audio-value audio-jitter" data-fkey="${fkey}">${jitterDisplay}</span>
+            <span class="audio-value audio-jitter" data-fkey="${fkeyAttr}">${jitterDisplay}</span>
             <span class="audio-label">Seq Loss:</span>
-            <span class="audio-value audio-seq-loss" data-fkey="${fkey}">${flowData.audio_seq_loss || 0}</span>
+            <span class="audio-value audio-seq-loss" data-fkey="${fkeyAttr}">${flowData.audio_seq_loss || 0}</span>
           </div>
           <div class="audio-details-row">
             <span class="audio-label">SSRC:</span>
@@ -1390,7 +1398,7 @@
       expandedVideoRows.forEach(fkey => {
         const flowData = flowDataMap.get(fkey);
         if (flowData) {
-          const detailsRow = legendContainer.select(`.video-details-row-container[data-fkey="${fkey}"]`);
+          const detailsRow = legendContainer.select(byFkey('.video-details-row-container', fkey));
           if (!detailsRow.empty()) {
             /* Update dynamic video values */
             detailsRow.select(".video-jitter").text(formatVideoJitter(flowData.video_jitter_us));
@@ -1414,7 +1422,7 @@
       expandedAudioRows.forEach(fkey => {
         const flowData = flowDataMap.get(fkey);
         if (flowData) {
-          const detailsRow = legendContainer.select(`.audio-details-row-container[data-fkey="${fkey}"]`);
+          const detailsRow = legendContainer.select(byFkey('.audio-details-row-container', fkey));
           if (!detailsRow.empty()) {
             /* Update dynamic audio values */
             detailsRow.select(".audio-bitrate").text(formatAudioBitrateKbps(flowData.audio_bitrate_kbps));
@@ -1429,7 +1437,7 @@
       expandedHealthRows.forEach(fkey => {
         const flowData = flowDataMap.get(fkey);
         if (flowData) {
-          const detailsRow = legendContainer.select(`.health-details-row-container[data-fkey="${fkey}"]`);
+          const detailsRow = legendContainer.select(byFkey('.health-details-row-container', fkey));
           if (!detailsRow.empty()) {
             /* Check if data has changed by comparing sample counts */
             const prevSamples = detailsRow.attr('data-samples');
@@ -1508,9 +1516,9 @@
       rows.exit().each(function(d) {
         const fkey = d;
         // Remove associated detail row containers before removing the legend row
-        legendContainer.select(`.video-details-row-container[data-fkey="${fkey}"]`).remove();
-        legendContainer.select(`.audio-details-row-container[data-fkey="${fkey}"]`).remove();
-        legendContainer.select(`.health-details-row-container[data-fkey="${fkey}"]`).remove();
+        legendContainer.select(byFkey('.video-details-row-container', fkey)).remove();
+        legendContainer.select(byFkey('.audio-details-row-container', fkey)).remove();
+        legendContainer.select(byFkey('.health-details-row-container', fkey)).remove();
       }).remove();
 
       // ENTER: Add new rows only
@@ -1580,7 +1588,7 @@
               .on("click", function(event) {
                 event.stopPropagation();
                 const fkey = d3.select(this).attr("data-fkey");
-                const detailsRow = d3.select(`.video-details-row-container[data-fkey="${fkey}"]`);
+                const detailsRow = d3.select(byFkey('.video-details-row-container', fkey));
 
                 if (expandedVideoRows.has(fkey)) {
                   /* Collapse */
@@ -1650,7 +1658,7 @@
               .on("click", function(event) {
                 event.stopPropagation();
                 const fkey = d3.select(this).attr("data-fkey");
-                const detailsRow = d3.select(`.audio-details-row-container[data-fkey="${fkey}"]`);
+                const detailsRow = d3.select(byFkey('.audio-details-row-container', fkey));
 
                 if (expandedAudioRows.has(fkey)) {
                   /* Collapse */
@@ -1718,7 +1726,7 @@
               .on("click", function(event) {
                 event.stopPropagation();
                 const fkey = d3.select(this).attr("data-fkey");
-                const detailsRow = d3.select(`.health-details-row-container[data-fkey="${fkey}"]`);
+                const detailsRow = d3.select(byFkey('.health-details-row-container', fkey));
 
                 if (expandedHealthRows.has(fkey)) {
                   /* Collapse */
@@ -2067,13 +2075,13 @@
           for (let fi = 0; fi < processedChartData.length; fi++) {
             const f = processedChartData[fi];
             if (f.fkey !== 'other') {
-              const rttElem = d3.select(`.rtt-value[data-fkey="${f.fkey}"]`);
+              const rttElem = d3.select(byFkey('.rtt-value', f.fkey));
               if (!rttElem.empty()) {
                 rttElem.text(formatRtt(f.rtt_us));
               }
 
               // Update video/audio icon and tooltip
-              const videoElem = d3.select(`.video-icon[data-fkey="${f.fkey}"]`);
+              const videoElem = d3.select(byFkey('.video-icon', f.fkey));
               if (!videoElem.empty()) {
                 const flowData = flowDataMap.get(f.fkey);
                 const videoType = flowData ? flowData.video_type : 0;
@@ -2107,7 +2115,7 @@
               }
 
               // Update health icon using unified function
-              const healthElem = d3.select(`.health-icon[data-fkey="${f.fkey}"]`);
+              const healthElem = d3.select(byFkey('.health-icon', f.fkey));
               if (!healthElem.empty()) {
                 const flowData = flowDataMap.get(f.fkey);
                 if (flowData) {
@@ -2137,7 +2145,7 @@
                     healthElem.on("click", function(event) {
                       event.stopPropagation();
                       const fkey = d3.select(this).attr("data-fkey");
-                      const detailsRow = d3.select(`.health-details-row-container[data-fkey="${fkey}"]`);
+                      const detailsRow = d3.select(byFkey('.health-details-row-container', fkey));
                       const fkeyIsTcp = fkey.indexOf('/TCP/') !== -1;
 
                       if (expandedHealthRows.has(fkey)) {
