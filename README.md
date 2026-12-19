@@ -121,6 +121,8 @@ Then open http://localhost:8080/ in your browser.
 | `-p, --port PORT` | HTTP server port (default: 80) |
 | `-r, --resource_path PATH` | Path to web UI files |
 | `-a, --allowed IFACE` | Restrict to specific interface(s) (repeatable) |
+| `-i, --interface IFACE` | Bind the web server to one interface, e.g. `lo` behind a reverse proxy |
+| `-O, --allow-origin LIST` | Also accept websockets from these origins (comma-separated), for a proxy that rewrites `Host` |
 
 Example with interface filtering:
 

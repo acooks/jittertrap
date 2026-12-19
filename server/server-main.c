@@ -19,6 +19,7 @@
 #include "netem.h"
 #include "capabilities.h"
 #include "ws_compress.h"
+#include "ws_origin.h"
 #include "mq_ws_tiered.h"
 #ifdef ENABLE_WEBRTC_PLAYBACK
 #include "webrtc_bridge.h"
@@ -33,6 +34,34 @@ static volatile int force_exit = 0;
 static struct lws_context *context;
 
 
+/* Refuse websockets opened by pages from other sites (see ws_origin.h). */
+static int origin_rejected(struct lws *wsi)
+{
+	char origin[256] = "", host[256] = "";
+
+	if (lws_hdr_copy(wsi, origin, sizeof origin, WSI_TOKEN_ORIGIN) >= 0 &&
+	    lws_hdr_copy(wsi, host, sizeof host, WSI_TOKEN_HOST) >= 0 &&
+	    ws_origin_allowed(origin, host))
+		return 0;
+
+	syslog(LOG_WARNING,
+	       "Rejected websocket from Origin \"%.100s\" (Host \"%.100s\"). "
+	       "If this is your own proxy, allow it with --allow-origin\n",
+	       origin, host);
+	return 1;
+}
+
+/* lws's static-file handler, which also sees every websocket upgrade
+ * before a protocol is chosen: check Origin there, so all protocols are
+ * covered. */
+static int callback_http(struct lws *wsi, enum lws_callback_reasons reason,
+                         void *user, void *in, size_t len)
+{
+	if (reason == LWS_CALLBACK_HTTP_CONFIRM_UPGRADE && origin_rejected(wsi))
+		return -1;
+	return lws_callback_http_dummy(wsi, reason, user, in, len);
+}
+
 /* list of supported protocols and callbacks */
 static struct lws_protocols protocols[] = {
 	    /* first protocol must always be HTTP handler */
@@ -40,7 +69,7 @@ static struct lws_protocols protocols[] = {
 	    [PROTOCOL_HTTP] =
 	        {
 	            .name = "http-only",
-	            .callback = lws_callback_http_dummy
+	            .callback = callback_http
 	        },
 	    [PROTOCOL_JITTERTRAP] =
 	        {
@@ -71,6 +100,7 @@ static struct option options[] = {
 	{ "interface", required_argument, NULL, 'i' },
 	{ "allowed", required_argument, NULL, 'a' },
 	{ "resource_path", required_argument, NULL, 'r' },
+	{ "allow-origin", required_argument, NULL, 'O' },
 #ifndef LWS_NO_DAEMONIZE
 	{ "daemonize", no_argument, NULL, 'D' },
 #endif
@@ -145,7 +175,7 @@ int main(int argc, char **argv)
 	info.port = WEB_SERVER_PORT;
 
 	while (n >= 0) {
-		n = getopt_long(argc, argv, "ha:i:p:r:dD", options, NULL);
+		n = getopt_long(argc, argv, "ha:i:p:r:O:dD", options, NULL);
 		if (n < 0)
 			continue;
 		switch (n) {
@@ -169,6 +199,9 @@ int main(int argc, char **argv)
 		case 'a':
 			set_allowed_ifaces(optarg);
 			break;
+		case 'O':
+			ws_origin_set_allowed(optarg);
+			break;
 		case 'r':
 			resource_path = optarg;
 			mount.origin = resource_path;
@@ -184,6 +217,9 @@ int main(int argc, char **argv)
 			        "  -i, --interface IFACE     Bind web server to interface\n"
 			        "  -a, --allowed IFACES      Restrict capture to interfaces (colon-separated)\n"
 			        "  -r, --resource_path DIR   Path to web content (default: %s)\n"
+			        "  -O, --allow-origin LIST   Also accept websockets from these origins\n"
+			        "                            (comma-separated), e.g. behind a proxy\n"
+			        "                            that rewrites the Host header\n"
 			        "  -d                        Enable debug logging\n"
 #ifndef LWS_NO_DAEMONIZE
 			        "  -D, --daemonize           Run as a daemon\n"
