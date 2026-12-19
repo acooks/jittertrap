@@ -41,13 +41,18 @@ endif
 # To use system libdatachannel instead (if >= 0.23.0):
 #   make LIBDATACHANNEL_DIR=/usr
 #
+# The binary finds the library through an rpath, which defaults to where it
+# was built. Packages that install the library elsewhere override it:
+#   make LIBDATACHANNEL_RPATH=/usr/lib/jittertrap
+#
 ifeq ($(ENABLE_WEBRTC_PLAYBACK), 1)
 DEFINES += -DENABLE_WEBRTC_PLAYBACK
 LIBDATACHANNEL_DIR ?= $(shell pwd)/../deps/libdatachannel/install
 LIBDATACHANNEL_CFLAGS = -I$(LIBDATACHANNEL_DIR)/include
 # Check for lib64 first (Fedora/RHEL), then lib (Ubuntu/Debian)
 LIBDATACHANNEL_LIBDIR := $(shell if [ -d "$(LIBDATACHANNEL_DIR)/lib64" ]; then echo "$(LIBDATACHANNEL_DIR)/lib64"; else echo "$(LIBDATACHANNEL_DIR)/lib"; fi)
-LIBDATACHANNEL_LDFLAGS = -L$(LIBDATACHANNEL_LIBDIR) -Wl,-rpath,$(LIBDATACHANNEL_LIBDIR) -ldatachannel
+LIBDATACHANNEL_RPATH ?= $(LIBDATACHANNEL_LIBDIR)
+LIBDATACHANNEL_LDFLAGS = -L$(LIBDATACHANNEL_LIBDIR) -Wl,-rpath,$(LIBDATACHANNEL_RPATH) -ldatachannel
 # Rebuild when the library changes: a new version may change its ABI
 LIBDATACHANNEL_LIB = $(wildcard $(LIBDATACHANNEL_LIBDIR)/libdatachannel.so)
 else

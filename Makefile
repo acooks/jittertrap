@@ -151,6 +151,7 @@ $(CLEANDIRS):
 install: all
 	install -d ${DESTDIR}/usr/bin/
 	install -m 0755 server/jt-server ${DESTDIR}/usr/bin/
+	install -m 0755 cli-client/jittertrap-cli ${DESTDIR}/usr/bin/
 	$(MAKE) -C html5-client install
 
 test: $(TESTDIRS)

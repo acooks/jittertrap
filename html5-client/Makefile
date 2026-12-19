@@ -110,18 +110,10 @@ assemble-html: createdirs
 	perl -pe 's|##D3-JS##|$(D3_JS)|g' -i ${TPL}
 	perl -pe 's|##PAKO-JS##|$(PAKO_JS)|g' -i ${TPL}
 
+WEB_ROOT = ${DESTDIR}$(WEB_SERVER_DOCUMENT_ROOT)
 install:
-	install -d ${DESTDIR}/var/lib/jittertrap/
-	install -d ${DESTDIR}/var/lib/jittertrap/fonts
-	install -d ${DESTDIR}/var/lib/jittertrap/css
-	install -d ${DESTDIR}/var/lib/jittertrap/js
-	install -d ${DESTDIR}/var/lib/jittertrap/templates
-	install -m 0644 ${OUT}/fonts/* ${DESTDIR}/var/lib/jittertrap/fonts/
-	install -m 0644 ${OUT}/css/* ${DESTDIR}/var/lib/jittertrap/css/
-	install -m 0644 ${OUT}/js/* ${DESTDIR}/var/lib/jittertrap/js/
-	install -m 0644 ${OUT}/templates/* ${DESTDIR}/var/lib/jittertrap/templates/
-	install -m 0644 ${OUT}/index.html ${DESTDIR}/var/lib/jittertrap/
-	install -m 0644 ${OUT}/favicon.svg ${DESTDIR}/var/lib/jittertrap/
+	install -d ${WEB_ROOT}
+	cp -r ${OUT}/. ${WEB_ROOT}/
 
 .PHONY: test
 # Unit tests for the client's pure logic, run under node (no npm needed)
