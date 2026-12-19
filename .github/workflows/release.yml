@@ -1,0 +1,110 @@
+name: Release packages
+
+# Builds a .deb for each supported Debian and Ubuntu release. A pushed v* tag
+# also creates a draft GitHub release with the packages attached; publish it
+# by hand after reading the notes. Pull requests that touch the packaging
+# build the packages without releasing them.
+
+on:
+  push:
+    tags:
+    - 'v*'
+  pull_request:
+    branches:
+    - master
+    paths:
+    - .github/workflows/release.yml
+    - .gitmodules
+    - debian/**
+    - deploy/**
+    - deps/libdatachannel
+    - scripts/build-deb.sh
+    - VERSION
+    - make.config
+    - Makefile
+    - '*/Makefile'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check_version:
+    name: Check version
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: VERSION, debian/changelog and the tag agree
+      run: |
+        version=$(cat VERSION)
+        changelog=$(dpkg-parsechangelog -S Version)
+        if [ "$changelog" != "$version" ]; then
+          echo "::error::debian/changelog is at $changelog but VERSION is $version"
+          exit 1
+        fi
+        if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
+          echo "::error::tag $GITHUB_REF_NAME does not match VERSION $version"
+          exit 1
+        fi
+
+  deb:
+    name: ${{ matrix.distro.name }} ${{ matrix.arch }}
+    needs: check_version
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    container: ${{ matrix.distro.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        distro:
+        - { image: 'ubuntu:22.04', name: ubuntu22.04 }
+        - { image: 'ubuntu:24.04', name: ubuntu24.04 }
+        - { image: 'ubuntu:26.04', name: ubuntu26.04 }
+        - { image: 'debian:12', name: debian12 }
+        - { image: 'debian:13', name: debian13 }
+        arch: [amd64, arm64]
+
+    steps:
+    # Without git in the container, checkout downloads a tarball with no
+    # history, and the build needs git for the submodules and version string.
+    - name: Install git
+      run: apt-get update && apt-get install -y --no-install-recommends git ca-certificates
+
+    - uses: actions/checkout@v4
+      with:
+        submodules: recursive
+
+    - name: Build and smoke-test the package
+      run: scripts/build-deb.sh dist
+
+    - uses: actions/upload-artifact@v4
+      with:
+        name: deb-${{ matrix.distro.name }}-${{ matrix.arch }}
+        path: dist/*.deb
+        if-no-files-found: error
+
+  release:
+    name: Draft GitHub release
+    needs: deb
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+    - uses: actions/download-artifact@v4
+      with:
+        pattern: deb-*
+        merge-multiple: true
+        path: dist
+
+    - name: Create the draft, or refresh its packages on a re-run
+      env:
+        GH_TOKEN: ${{ github.token }}
+        GH_REPO: ${{ github.repository }}
+      run: |
+        if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+          gh release upload "$GITHUB_REF_NAME" dist/*.deb --clobber
+        else
+          gh release create "$GITHUB_REF_NAME" dist/*.deb --draft --verify-tag \
+            --title "JitterTrap ${GITHUB_REF_NAME#v}" --generate-notes
+        fi

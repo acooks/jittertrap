@@ -25,3 +25,4 @@ pathological-porcupines/infra/node_modules/
 pathological-porcupines/infra/package-lock.json
 pathological-porcupines/screenshots/
 deps/toptalk/test-pps
+/dist/
