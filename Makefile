@@ -81,19 +81,28 @@ $(SUBDIRS):
 # Build bundled libdatachannel for WebRTC support
 # This is needed because Ubuntu 22.04 doesn't have libdatachannel,
 # and Fedora's version has bugs affecting H.265 playback.
+# install/.built-from holds the submodule commit last built; a different
+# HEAD (including an uninitialised submodule) triggers a rebuild. After
+# patching the submodule in place, delete that file to rebuild.
 .PHONY: deps-libdatachannel
 deps-libdatachannel:
-	@if [ ! -f deps/libdatachannel/install/lib64/libdatachannel.so ]; then \
+	@cd deps/libdatachannel && \
+	if [ -n "$(wildcard deps/libdatachannel/install/lib*/libdatachannel.so)" ] && \
+	   [ "$$(cat install/.built-from 2>/dev/null)" = "$$(git rev-parse HEAD)" ]; then \
+		echo "libdatachannel already built"; \
+	else \
 		echo "Building bundled libdatachannel..."; \
-		cd deps/libdatachannel && \
 		git submodule update --init --recursive --depth 1 && \
 		mkdir -p build && cd build && \
 		cmake .. -DCMAKE_BUILD_TYPE=Release \
 			-DCMAKE_INSTALL_PREFIX=../install \
 			-DNO_WEBSOCKET=ON -DNO_EXAMPLES=ON -DNO_TESTS=ON && \
-		$(MAKE) -j$$(nproc) && $(MAKE) install; \
-	else \
-		echo "libdatachannel already built"; \
+		$(MAKE) -j$$(nproc) && $(MAKE) install && cd .. && \
+		git rev-parse HEAD > install/.built-from; \
+	fi && \
+	if [ "$$(git rev-parse HEAD)" != "$$(git -C ../.. rev-parse HEAD:deps/libdatachannel)" ]; then \
+		echo "WARNING: deps/libdatachannel is not at the commit this repository pins;"; \
+		echo "         run 'git submodule update deps/libdatachannel' to use it."; \
 	fi
 
 # Server depends on libdatachannel when WebRTC is enabled
