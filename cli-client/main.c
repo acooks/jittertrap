@@ -10,9 +10,7 @@
 
 #include "proto.h"
 
-static int deny_mux;
 static volatile int force_exit = 0;
-static int longlived = 0;
 
 void sighandler(int sig __attribute__((unused)))
 {
@@ -23,9 +21,8 @@ static struct option options[] = { { "help", no_argument, NULL, 'h' },
 	                           { "debug", required_argument, NULL, 'd' },
 	                           { "port", required_argument, NULL, 'p' },
 	                           { "ssl", no_argument, NULL, 's' },
+	                           { "insecure", no_argument, NULL, 'k' },
 	                           { "version", required_argument, NULL, 'v' },
-	                           { "nomux", no_argument, NULL, 'n' },
-	                           { "longlived", no_argument, NULL, 'l' },
 	                           { NULL, 0, 0, 0 } };
 
 
@@ -34,7 +31,6 @@ int main(int argc, char **argv)
 	int n = 0;
 	int ret = 0;
 	int port = 80;
-	int use_ssl = 0;
 	struct lws_context *context;
 	const char *address;
 	struct lws *wsi_jt;
@@ -44,33 +40,29 @@ int main(int argc, char **argv)
 
 	fprintf(stderr, "jittertrap test client\n");
 
-	if (argc < 2)
-		goto usage;
-
 	while (n >= 0) {
-		n = getopt_long(argc, argv, "nv:hsp:d:l", options, NULL);
+		n = getopt_long(argc, argv, "v:hskp:d:", options, NULL);
 		if (n < 0)
 			continue;
 		switch (n) {
 		case 'd':
 			lws_set_log_level(atoi(optarg), NULL);
 			break;
+		case 'k':
+			ccinfo.ssl_connection |= LCCSCF_ALLOW_SELFSIGNED;
+			/* fall through: -k implies -s */
 		case 's':
-			use_ssl = 2; /* 2 = allow selfsigned */
+			ccinfo.ssl_connection |= LCCSCF_USE_SSL;
+			info.options |= LWS_SERVER_OPTION_DO_SSL_GLOBAL_INIT;
 			break;
 		case 'p':
 			port = atoi(optarg);
 			break;
-		case 'l':
-			longlived = 1;
-			break;
 		case 'v':
 			ietf_version = atoi(optarg);
 			break;
-		case 'n':
-			deny_mux = 1;
-			break;
 		case 'h':
+		default:
 			goto usage;
 		}
 	}
@@ -105,7 +97,6 @@ int main(int argc, char **argv)
 	ccinfo.port = port;
 	ccinfo.path = "/";
 	ccinfo.context = context;
-	ccinfo.ssl_connection = use_ssl;
 	ccinfo.address = address;
 	ccinfo.host = address;
 	ccinfo.origin = address;
@@ -124,7 +115,10 @@ int main(int argc, char **argv)
 	do {
 		const struct timespec rqtp = {.tv_sec = 0, .tv_nsec = 1E5 };
 		nanosleep(&rqtp, NULL);
-	} while (!force_exit && (0 == lws_service(context, 0)));
+	} while (!force_exit && !connection_closed &&
+	         lws_service(context, 0) >= 0);
+	if (connection_closed)
+		ret = 1;
 
 bail:
 	fprintf(stderr, "Exiting\n");
@@ -134,9 +128,7 @@ bail:
 	return ret;
 
 usage:
-	fprintf(stderr, "Usage: jittertrap-cli "
-	                "<server address> [--port=<p>] "
-	                "[--ssl] [-k] [-v <ver>] "
-	                "[-d <log bitfield>] [-l]\n");
-	return 1;
+	fprintf(stderr, "Usage: jittertrap-cli [-p PORT] [-s | -k] [-d LEVEL] "
+	                "[-v VERSION] SERVER\n");
+	return n == 'h' ? 0 : 1;
 }

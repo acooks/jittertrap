@@ -1,3 +1,5 @@
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <assert.h>
 #include <jansson.h>
@@ -11,6 +13,8 @@
 #include "jt_msg_netem_params.h"
 #include "jt_msg_sample_period.h"
 #include "jt_msg_set_netem.h"
+#include "jt_ws_compress.h"
+#include "jt_msg_toptalk.h"
 
 /*
  * Is every value in `want` present, and equal, in `got`? Objects are
@@ -163,6 +167,86 @@ int test_c2s_messages(void) { return test_messages(&jt_msg_types_c2s[0]); }
 
 int test_s2c_messages(void) { return test_messages(&jt_msg_types_s2c[0]); }
 
+/* A toptalk message with n copies of the test message's first flow */
+static int unpack_flows(int n)
+{
+	const struct jt_msg_type *t = &jt_messages[JT_MSG_TOPTALK_V1];
+	json_t *root = json_loads(t->get_test_msg(), 0, NULL);
+	json_t *flows = json_object_get(json_object_get(root, "p"), "flows");
+	json_t *flow = json_deep_copy(json_array_get(flows, 0));
+	void *data;
+	int err;
+
+	assert(flow);
+	json_array_clear(flows);
+	for (int i = 0; i < n; i++)
+		json_array_append(flows, flow);
+	err = t->to_struct(root, &data);
+	if (!err)
+		t->free(data);
+	json_decref(flow);
+	json_decref(root);
+	return err;
+}
+
+/* Malformed toptalk messages are refused, not asserted on */
+static void test_toptalk_malformed(void)
+{
+	const char *bad[] = {
+		"{\"msg\":\"toptalk\"}",
+		"{\"msg\":\"toptalk\",\"p\":[]}",
+		"{\"msg\":\"toptalk\",\"p\":{\"tflows\":1,\"tbytes\":1,"
+		"\"tpackets\":1,\"interval_ns\":1}}",
+	};
+
+	for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+		json_t *root = json_loads(bad[i], 0, NULL);
+		void *data;
+
+		assert(root);
+		assert(jt_messages[JT_MSG_TOPTALK_V1].to_struct(root, &data) != 0);
+		json_decref(root);
+	}
+}
+
+/* Flows beyond MAX_FLOWS are left out, not written past the end */
+static void test_toptalk_max_flows(void)
+{
+	assert(unpack_flows(MAX_FLOWS) == 0);
+	assert(unpack_flows(MAX_FLOWS + 10) == 0);
+}
+
+/* Compressed messages read back as they were; bad frames don't read */
+static void test_ws_compress(void)
+{
+	char msg[2000] = "{\"msg\":\"stats\",\"p\":{\"iface\":\"eth0\",\"s\":[";
+	unsigned char *frame;
+	size_t frame_len;
+	char *back;
+
+	for (int i = 0; strlen(msg) < sizeof(msg) - 40; i++)
+		sprintf(msg + strlen(msg), "{\"packets\":%d,\"bytes\":%d},", i, i * 64);
+	strcat(msg, "{}]}}");
+
+	assert(jt_ws_compress(msg, strlen(msg), &frame, &frame_len) == 0);
+	assert(frame[0] == JT_WS_COMPRESS_HEADER && frame_len < strlen(msg));
+	back = jt_ws_decompress(frame, frame_len);
+	assert(back && strcmp(back, msg) == 0);
+	free(back);
+
+	/* Truncated, trailing junk, no header */
+	assert(!jt_ws_decompress(frame, frame_len - 1));
+	frame = realloc(frame, frame_len + 1);
+	frame[frame_len] = 0;
+	assert(!jt_ws_decompress(frame, frame_len + 1));
+	frame[0] = '{';
+	assert(!jt_ws_decompress(frame, frame_len));
+	free(frame);
+
+	/* Too short to be worth it */
+	assert(jt_ws_compress("{\"msg\":\"stats\"}", 15, &frame, &frame_len) == 1);
+}
+
 int main(void)
 {
 	int err;
@@ -175,6 +259,15 @@ int main(void)
 	printf("testing client -> server messages...\n");
 	err = test_c2s_messages();
 	assert(!err);
+
+	printf("testing toptalk flow limit...\n");
+	test_toptalk_max_flows();
+
+	printf("testing malformed toptalk messages...\n");
+	test_toptalk_malformed();
+
+	printf("testing compressed messages...\n");
+	test_ws_compress();
 
 	printf("Achievement unlocked: all message tests passed.\n");
 }

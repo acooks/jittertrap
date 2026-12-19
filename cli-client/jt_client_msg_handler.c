@@ -3,64 +3,54 @@
 
 #include "jt_messages.h"
 
-static int jt_msg_handler(char *in, const int *msg_type_arr)
+void jt_client_msg_handler(char *in)
 {
-	json_t *root;
 	json_error_t error;
-	int err;
-	void *data;
+	json_t *root = json_loads(in, 0, &error);
 	const int *msg_type;
 	char printable[128];
+	const char *key;
+	void *data;
 
-	root = json_loads(in, 0, &error);
 	if (!root) {
 		fprintf(stderr, "error: on line %d: %s\n", error.line,
 		        error.text);
-		return -1;
+		return;
 	}
 
-	// iterate over array of msg types using pointer arithmetic.
-	for (msg_type = msg_type_arr; *msg_type != JT_MSG_END; msg_type++) {
-		// check if the message type matches.
-		err = jt_msg_match_type(root, *msg_type);
-		if (err) {
-			// type doesn't match, try the next.
+	for (msg_type = jt_msg_types_s2c; *msg_type != JT_MSG_END; msg_type++) {
+		if (jt_msg_match_type(root, *msg_type))
 			continue;
-		}
 
-		// type matches, try to unpack it.
-		err = jt_messages[*msg_type].to_struct(root, &data);
-		if (err) {
-			// type matched, but unpack failed.
+		if (jt_messages[*msg_type].to_struct(root, &data)) {
 			fprintf(stderr, "[%s] type match, unpack failed.\n",
 			        jt_messages[*msg_type].key);
 			break;
 		}
-
 		jt_messages[*msg_type].print(data, printable,
 		                             sizeof(printable));
-
 		switch (*msg_type) {
 		case JT_MSG_TOPTALK_V1:
 			/* FIXME: printable doesn't look very usable yet. */
 			break;
 		case JT_MSG_STATS_V1:
+			/* Rewritten in place, so no newline to flush it */
 			printf("\r%s", printable);
+			fflush(stdout);
 			break;
 		default:
 			printf("%s\n", printable);
 		}
-
-		json_decref(root);
-		return 0;
+		jt_messages[*msg_type].free(data);
+		break;
 	}
-	fprintf(stderr, "couldn't unpack message: %s\n", in);
-	json_decref(root);
-	return -1;
-}
+	/* No match: an error, or a message for the web UI only */
+	key = json_string_value(json_object_get(root, "msg"));
+	if (*msg_type == JT_MSG_END && key && !strcmp(key, "error")) {
+		const char *text = json_string_value(
+		    json_object_get(json_object_get(root, "p"), "text"));
 
-/* handle messages received from server in client */
-int jt_client_msg_handler(char *in)
-{
-	return jt_msg_handler(in, &jt_msg_types_s2c[0]);
+		fprintf(stderr, "server error: %s\n", text ? text : in);
+	}
+	json_decref(root);
 }

@@ -11,7 +11,7 @@
 #include "jt_server_message_handler.h"
 
 #include "mq_ws_tiered.h"
-#include "ws_compress.h"
+#include "jt_ws_compress.h"
 
 #include "proto-jittertrap.h"
 
@@ -26,7 +26,7 @@ struct cb_data {
  * All tiers use the same struct layout: char m[MAX_JSON_MSG_LEN] */
 static int lws_writer_generic(const char *msg, void *data)
 {
-	int len, n;
+	int len, n, ret;
 	struct cb_data *d = (struct cb_data *)data;
 	unsigned char *compressed = NULL;
 	size_t compressed_len = 0;
@@ -38,27 +38,20 @@ static int lws_writer_generic(const char *msg, void *data)
 		return 0;
 	}
 
-	/* Try to compress larger messages */
-	if (ws_should_compress(len)) {
-		int ret = ws_compress(msg, len, &compressed, &compressed_len);
-		if (ret == 0) {
-			/* Compression successful - send as binary */
-			memcpy(d->buf, compressed, compressed_len);
-			free(compressed);
-			n = lws_write(d->wsi, d->buf, compressed_len,
-			              LWS_WRITE_BINARY);
-			if (n < (int)compressed_len) {
-				fprintf(stderr, "Short write (compressed)\n");
-				return -1;
-			}
-			return 0;
+	/* Compressed in a binary frame, if worth it; otherwise as text */
+	ret = jt_ws_compress(msg, len, &compressed, &compressed_len);
+	if (ret == 0) {
+		memcpy(d->buf, compressed, compressed_len);
+		free(compressed);
+		n = lws_write(d->wsi, d->buf, compressed_len, LWS_WRITE_BINARY);
+		if (n < (int)compressed_len) {
+			fprintf(stderr, "Short write (compressed)\n");
+			return -1;
 		}
-		/* Compression not beneficial (ret=1) or error (ret=-1),
-		 * fall through to send uncompressed */
-		if (compressed) {
-			free(compressed);
-		}
+		return 0;
 	}
+	if (ret < 0)
+		syslog(LOG_ERR, "can't compress a message, sending it as text");
 
 	/* Send uncompressed as text */
 	memcpy(d->buf, msg, len);

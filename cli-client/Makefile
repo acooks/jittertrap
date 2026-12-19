@@ -25,6 +25,7 @@ MESSAGEHEADERS = \
  ../messages/include/jt_msg_netem_params.h \
  ../messages/include/jt_msg_sample_period.h \
  ../messages/include/jt_msg_set_netem.h \
+ ../messages/include/jt_ws_compress.h \
 
 MAKEDEPENDS = Makefile ../make.config $(MESSAGEHEADERS)
 
@@ -53,7 +54,7 @@ CFLAGS_SANITIZER = -fsanitize=address -fno-omit-frame-pointer
 LDFLAGS_SANITIZER = -fsanitize=address
 endif
 
-LDLIBS := -lwebsockets -ljansson -lrt $(LDFLAGS_SANITIZER) $(LDLIBS)
+LDLIBS := -lwebsockets -ljansson -lz -lrt $(LDFLAGS_SANITIZER) $(LDLIBS)
 CFLAGS := -W -Wall -pedantic -std=c11 -g $(CFLAGS_OPT) -pthread $(CFLAGS_HARDENED) $(CFLAGS_SANITIZER) $(CFLAGS)
 
 MESSAGES = ../messages/jt-messages.a

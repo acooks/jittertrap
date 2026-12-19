@@ -1,20 +1,11 @@
 /*
- * ws_compress.c - WebSocket message compression using zlib with preset dictionary
- *
- * Uses raw deflate with a dictionary optimized for JitterTrap JSON messages.
- * The dictionary contains common strings that appear in messages, allowing
- * better compression especially for smaller messages.
+ * jt_ws_compress.c - compressed websocket messages (see jt_ws_compress.h)
  */
 
-#define _POSIX_C_SOURCE 200809L
 #include <stdlib.h>
-#include <string.h>
 #include <zlib.h>
-#include <syslog.h>
 
-#include "ws_compress.h"
-
-static int compress_initialized = 0;
+#include "jt_ws_compress.h"
 
 /*
  * Preset dictionary for JitterTrap JSON messages.
@@ -24,7 +15,7 @@ static int compress_initialized = 0;
  *
  * Structure: Less common -> More common (left to right)
  */
-static const char ws_dictionary[] =
+const char jt_ws_dictionary[] =
 	/* Common IP prefixes and network values */
 	"192.168.10.0.172.16.fe80:::ffff:"
 	/* Protocol names */
@@ -135,103 +126,82 @@ static const char ws_dictionary[] =
 	"stats"
 	"}}";
 
-int ws_compress_init(void)
-{
-	compress_initialized = 1;
-	syslog(LOG_INFO,
-	       "WebSocket compression enabled (threshold %d bytes, dictionary %zu bytes)",
-	       WS_COMPRESS_THRESHOLD, sizeof(ws_dictionary) - 1);
-	return 0;
-}
+const size_t jt_ws_dictionary_len = sizeof(jt_ws_dictionary) - 1;
 
-int ws_should_compress(size_t msg_len)
-{
-	return compress_initialized &&
-	       (msg_len > WS_COMPRESS_THRESHOLD) &&
-	       (msg_len <= WS_COMPRESS_MAX_INPUT);
-}
+/* Raw deflate: no zlib header or trailer */
+#define WINDOW_BITS -15
 
-const char *ws_compress_get_dictionary(size_t *len)
+int jt_ws_compress(const char *msg, size_t len, unsigned char **out,
+                   size_t *out_len)
 {
-	if (len) {
-		*len = sizeof(ws_dictionary) - 1;  /* exclude null terminator */
-	}
-	return ws_dictionary;
-}
-
-int ws_compress(const char *in, size_t in_len, unsigned char **out,
-                size_t *out_len)
-{
-	z_stream strm;
-	unsigned char *compressed;
-	size_t compressed_size;
+	z_stream strm = { 0 };
+	size_t cap = compressBound(len) + 32;
+	unsigned char *buf;
 	int ret;
 
-	if (!in || !out || !out_len || in_len == 0) {
+	if (len <= JT_WS_COMPRESS_MIN || len > JT_WS_COMPRESS_MAX)
+		return 1;
+	buf = malloc(1 + cap);
+	if (!buf)
+		return -1;
+	if (deflateInit2(&strm, Z_DEFAULT_COMPRESSION, Z_DEFLATED, WINDOW_BITS,
+	                 8, Z_DEFAULT_STRATEGY) != Z_OK) {
+		free(buf);
 		return -1;
 	}
-
-	/* Estimate compressed size - worst case is slightly larger + header */
-	compressed_size = compressBound(in_len) + 32;
-
-	/* Allocate buffer: 1 byte header + compressed data */
-	compressed = malloc(1 + compressed_size);
-	if (!compressed) {
-		syslog(LOG_ERR, "ws_compress: malloc failed");
-		return -1;
-	}
-
-	/* Set header byte */
-	compressed[0] = WS_COMPRESS_HEADER;
-
-	/* Initialize zlib for raw deflate (no header/trailer) */
-	memset(&strm, 0, sizeof(strm));
-	strm.zalloc = Z_NULL;
-	strm.zfree = Z_NULL;
-	strm.opaque = Z_NULL;
-
-	/* windowBits = -15 for raw deflate (negative = no zlib header) */
-	ret = deflateInit2(&strm, Z_DEFAULT_COMPRESSION, Z_DEFLATED,
-	                   -15, 8, Z_DEFAULT_STRATEGY);
-	if (ret != Z_OK) {
-		syslog(LOG_ERR, "ws_compress: deflateInit2 failed: %d", ret);
-		free(compressed);
-		return -1;
-	}
-
-	/* Set the preset dictionary */
-	ret = deflateSetDictionary(&strm,
-	                           (const unsigned char *)ws_dictionary,
-	                           sizeof(ws_dictionary) - 1);
-	if (ret != Z_OK) {
-		syslog(LOG_ERR, "ws_compress: deflateSetDictionary failed: %d", ret);
-		deflateEnd(&strm);
-		free(compressed);
-		return -1;
-	}
-
-	strm.next_in = (unsigned char *)in;
-	strm.avail_in = in_len;
-	strm.next_out = compressed + 1;  /* Skip header byte */
-	strm.avail_out = compressed_size;
-
-	ret = deflate(&strm, Z_FINISH);
-	if (ret != Z_STREAM_END) {
-		syslog(LOG_ERR, "ws_compress: deflate failed: %d", ret);
-		deflateEnd(&strm);
-		free(compressed);
-		return -1;
-	}
-
-	*out_len = 1 + strm.total_out;  /* Header + compressed data */
+	buf[0] = JT_WS_COMPRESS_HEADER;
+	strm.next_in = (Bytef *)msg;
+	strm.avail_in = len;
+	strm.next_out = buf + 1;
+	strm.avail_out = cap;
+	ret = deflateSetDictionary(&strm, (const Bytef *)jt_ws_dictionary,
+	                           jt_ws_dictionary_len);
+	if (ret == Z_OK)
+		ret = deflate(&strm, Z_FINISH);
+	*out_len = 1 + strm.total_out;
 	deflateEnd(&strm);
-
-	/* Check if compression is beneficial (at least 10% reduction) */
-	if (*out_len >= in_len * 9 / 10) {
-		free(compressed);
-		return 1;  /* Not beneficial, use original */
+	if (ret != Z_STREAM_END) {
+		free(buf);
+		return -1;
 	}
-
-	*out = compressed;
+	if (*out_len >= len * 9 / 10) {
+		free(buf);
+		return 1;
+	}
+	*out = buf;
 	return 0;
+}
+
+char *jt_ws_decompress(const unsigned char *frame, size_t len)
+{
+	z_stream strm = { 0 };
+	char *msg;
+	int ret;
+
+	if (len < 1 || frame[0] != JT_WS_COMPRESS_HEADER)
+		return NULL;
+	msg = malloc(JT_WS_COMPRESS_MAX + 1);
+	if (!msg)
+		return NULL;
+	if (inflateInit2(&strm, WINDOW_BITS) != Z_OK) {
+		free(msg);
+		return NULL;
+	}
+	strm.next_in = (Bytef *)frame + 1;
+	strm.avail_in = len - 1;
+	strm.next_out = (Bytef *)msg;
+	strm.avail_out = JT_WS_COMPRESS_MAX;
+	ret = inflateSetDictionary(&strm, (const Bytef *)jt_ws_dictionary,
+	                           jt_ws_dictionary_len);
+	if (ret == Z_OK)
+		ret = inflate(&strm, Z_FINISH);
+	/* All of it, and nothing after it */
+	if (ret != Z_STREAM_END || strm.avail_in) {
+		inflateEnd(&strm);
+		free(msg);
+		return NULL;
+	}
+	msg[strm.total_out] = '\0';
+	inflateEnd(&strm);
+	return msg;
 }

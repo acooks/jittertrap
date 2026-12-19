@@ -20,7 +20,6 @@
 #include "pcap_buffer.h"
 #include "netem.h"
 #include "capabilities.h"
-#include "ws_compress.h"
 #include "ws_origin.h"
 #include "mq_ws_tiered.h"
 #ifdef ENABLE_WEBRTC_PLAYBACK
@@ -286,9 +285,6 @@ int main(int argc, char **argv)
 	/* Check and log available capabilities */
 	caps_init();
 	caps_log_status();
-
-	/* Initialize WebSocket compression */
-	ws_compress_init();
 
 	/* Fail fast if essential capabilities are missing */
 	if (!caps_can_capture()) {
