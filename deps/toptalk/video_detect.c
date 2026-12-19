@@ -819,6 +819,32 @@ enum video_stream_type video_detect(const uint8_t *payload, size_t payload_len,
 }
 
 /*
+ * Whether a 2-byte H.265 NAL unit header is plausible for a single-layer
+ * stream: nuh_layer_id 0 (bit 0 of the first byte and the top 5 bits of
+ * the second) and nuh_temporal_id_plus1 1-7.
+ */
+static int h265_header_valid(uint8_t first, uint8_t second)
+{
+	uint8_t tid = second & 0x07;
+	uint8_t layer_id = ((first & 0x01) << 5) | ((second >> 3) & 0x1F);
+
+	return tid >= 1 && layer_id == 0;
+}
+
+/*
+ * Weaker test for H.265 AP/FU headers that keeps multi-layer streams:
+ * nuh_temporal_id_plus1 is never 0, and layer ids 32-62 (bit 0 of the
+ * first byte) are unused in practice. As H.264, AP/FU first bytes are
+ * only 0x60-0x63, so this is enough to reject H.264 slices with
+ * nal_ref_idc=3 such as OpenH264's P-slices 0x61. The parameter-set and
+ * VCL ranges overlap common H.264 bytes and need h265_header_valid().
+ */
+static int h265_ap_fu_header_valid(uint8_t first, uint8_t second)
+{
+	return !(first & 0x01) && (second & 0x07);
+}
+
+/*
  * Detect H.264/H.265 from NAL unit header.
  * H.264 NAL: forbidden_zero_bit (1) | nal_ref_idc (2) | nal_unit_type (5)
  * H.265 NAL: forbidden_zero_bit (1) | nal_unit_type (6) | nuh_layer_id (6) | nuh_temporal_id_plus1 (3)
@@ -874,59 +900,31 @@ static enum video_codec detect_nal_codec(const uint8_t *payload, size_t len)
 		return VIDEO_CODEC_H264;
 	}
 
-	/*
-	 * Check for H.265 FU (fragmentation unit, type 49) or AP (aggregation, type 48)
-	 * H.265 NAL type is in bits 1-6 of first byte.
-	 */
 	uint8_t h265_type = (first >> 1) & H265_NAL_TYPE_MASK;
-	if (h265_type == 49 || h265_type == 48) {
-		/* H.265 fragmentation or aggregation detected */
+	int h265_valid = h265_header_valid(first, second);
+
+	/*
+	 * H.265 AP/FU (48-49) and VPS/SPS/PPS (32-40), before the H.264
+	 * heuristics: as H.264 these first bytes are slices too (H.265 SPS
+	 * 0x42 0x01 reads as an H.264 type 2 slice; OpenH264's P-slices 0x61
+	 * read as an H.265 AP), so only a valid H.265 header decides.
+	 */
+	if ((h265_type == H265_NAL_AP || h265_type == H265_NAL_FU) &&
+	    h265_ap_fu_header_valid(first, second)) {
+		return VIDEO_CODEC_H265;
+	}
+	if (h265_valid && h265_type >= 32 && h265_type <= 40) {
 		return VIDEO_CODEC_H265;
 	}
 
 	/*
-	 * Check for H.265 VPS/SPS/PPS (types 32-40) BEFORE H.264 heuristics.
-	 * These H.265 NAL types, when interpreted as H.264, look like normal
-	 * H.264 slice types (1-5) with valid ref_idc, causing false detection.
-	 *
-	 * H.265 SPS example: 0x42 0x01
-	 * - H.265: type = (0x42 >> 1) & 0x3F = 33 (SPS), tid = 0x01 & 0x07 = 1 ✓
-	 * - H.264: type = 0x42 & 0x1F = 2 (slice), ref_idc = 2 → would match H.264!
+	 * Single NAL units: H.264 has types 1-23 in bits 0-4; H.265 has types
+	 * 0-47 in bits 1-6 and a second header byte (see h265_header_valid()).
+	 * Try H.264 first.
 	 */
-	if (h265_type >= 32 && h265_type <= 40) {
-		uint8_t tid = second & 0x07;  /* temporal_id_plus1 */
-		uint8_t layer_id = ((first & 0x01) << 5) | ((second >> 3) & 0x1F);
-
-		/* H.265 requires tid in 1-7 and typically layer_id=0 */
-		if (tid >= 1 && tid <= 7 && layer_id == 0) {
-			return VIDEO_CODEC_H265;
-		}
-	}
-
-	/*
-	 * For single NAL units, try to distinguish H.264 from H.265.
-	 *
-	 * H.264 single NAL: type 1-23 in bits 0-4
-	 * H.265 single NAL: type 0-47 in bits 1-6, plus 2-byte header
-	 *
-	 * H.265 has additional constraints on second byte (nuh_layer_id + tid):
-	 * - temporal_id_plus1 (bits 0-2) must be 1-7 for valid streams
-	 * - layer_id (bits 3-7 + bit 0 of first byte shifted) usually 0
-	 */
-
-	/* Check H.264 first for common single NAL types */
 	if (h264_type >= 1 && h264_type <= 23) {
 		/*
-		 * Distinguish from H.265: check if second byte looks like
-		 * H.265 nuh_layer_id/tid or H.264 NAL payload.
-		 *
-		 * For H.265: tid (bits 0-2) must be 1-7
-		 * For H.264: second byte is start of NAL payload (varies)
-		 *
-		 * H.265 typically has tid=1 (0x01 in bits 0-2) for simple streams.
-		 * If layer_id is 0, second byte would be 0x01.
-		 *
-		 * Use nal_ref_idc (bits 5-6) as additional H.264 hint:
+		 * Use nal_ref_idc (bits 5-6) as an H.264 hint:
 		 * - For VCL NAL units (1-5), ref_idc is typically non-zero
 		 * - For SPS/PPS (7,8), ref_idc is 3 (0x60)
 		 */
@@ -953,23 +951,9 @@ static enum video_codec detect_nal_codec(const uint8_t *payload, size_t len)
 		}
 	}
 
-	/*
-	 * Try H.265 VCL types (0-31): must have valid tid in second byte.
-	 * Note: H.265 types 32-40 (VPS/SPS/PPS) are already handled above.
-	 */
-	if (h265_type <= 31) {
-		uint8_t tid = second & 0x07;  /* temporal_id_plus1 */
-		uint8_t layer_id = ((first & 0x01) << 5) | ((second >> 3) & 0x1F);
-
-		/*
-		 * H.265 requires tid in 1-7 and typically layer_id=0.
-		 * Accept any valid tid (1-7), not just tid=1.
-		 * Second byte format: [layer_id_low(5 bits)][tid(3 bits)]
-		 * For layer_id=0: second byte can be 0x01-0x07 (tid=1-7)
-		 */
-		if (tid >= 1 && tid <= 7 && layer_id == 0) {
-			return VIDEO_CODEC_H265;
-		}
+	/* H.265 VCL types (0-31) */
+	if (h265_type <= 31 && h265_valid) {
+		return VIDEO_CODEC_H265;
 	}
 
 	/* Fallback: if we have a valid H.264 type, assume H.264 */
