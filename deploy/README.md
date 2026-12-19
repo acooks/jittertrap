@@ -157,3 +157,58 @@ To use port 80:
 2. Change `-p 8080` to `-p 80` in `ExecStart`
 
 Or use a reverse proxy (nginx, Apache) to forward from port 80.
+
+## Running behind an HTTPS reverse proxy
+
+`jt-server` serves the HTML5 client **and** the websocket on a single HTTP
+port. To expose it over HTTPS, terminate TLS in a reverse proxy and forward
+both the HTTP requests and the websocket upgrade to `jt-server`.
+
+A ready-to-edit nginx example is provided in
+[`jittertrap-nginx.conf.example`](jittertrap-nginx.conf.example):
+
+```bash
+sudo cp deploy/jittertrap-nginx.conf.example /etc/nginx/conf.d/jittertrap.conf
+sudo $EDITOR /etc/nginx/conf.d/jittertrap.conf      # set your server_name
+sudo certbot --nginx -d jittertrap.example.com      # obtain a cert + 80->443 redirect
+sudo nginx -t && sudo systemctl reload nginx
+```
+
+The essential detail is proxying the websocket `Upgrade`:
+
+```nginx
+map $http_upgrade $connection_upgrade { default upgrade; '' close; }
+# ...
+location / {
+    proxy_pass         http://127.0.0.1:8080;
+    proxy_http_version 1.1;
+    proxy_set_header   Upgrade    $http_upgrade;
+    proxy_set_header   Connection $connection_upgrade;
+    # ...
+}
+```
+
+The client selects `wss://` automatically when the page is served over HTTPS,
+so no client configuration is needed.
+
+### Restrict who can reach it
+
+JitterTrap has no login of its own. Anyone who can open the page can start
+packet captures and change the impairments on the monitored interface, so
+limit access before exposing it:
+
+1. **Make `jt-server` reachable only through the proxy:** add `-i lo` to
+   `ExecStart` so it listens on loopback only. Otherwise port 8080 stays open
+   on every interface and bypasses nginx. Then run
+   `sudo systemctl daemon-reload && sudo systemctl restart jittertrap`, and
+   check that `ss -ltn 'sport = :8080'` lists only loopback addresses
+   (`127.0.0.1`, `[::1]`).
+2. **Restrict access in nginx:** uncomment either the `auth_basic` lines
+   (create the password file with `htpasswd`, from apache2-utils or
+   httpd-tools) or the `allow`/`deny` lines in the example's `location`
+   block. Browsers send the same credentials with the websocket upgrade, so
+   the live feed keeps working.
+
+This limits who can reach JitterTrap, but `jt-server` does not yet check the
+websocket `Origin` header, so a malicious page open in an allowed user's
+browser can still connect to it.
