@@ -11,10 +11,14 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <unistd.h>
 #include <time.h>
 #include <sys/time.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -827,7 +831,7 @@ int test_write_file(void)
 	assert(result.file_size == (uint64_t)st.st_size);
 
 	/* Verify filepath is in expected location for HTTP serving */
-	assert(strncmp(result.filepath, PCAP_BUF_PCAP_DIR, strlen(PCAP_BUF_PCAP_DIR)) == 0);
+	assert(strncmp(result.filepath, pcap_buf_dir(), strlen(pcap_buf_dir())) == 0);
 	assert(strstr(result.filepath, "/capture_") != NULL);
 	assert(strstr(result.filepath, ".pcap") != NULL);
 
@@ -1208,12 +1212,33 @@ int test_ensure_directory(void)
 	assert(err == 0);
 
 	/* Verify directory exists */
-	assert(stat(PCAP_BUF_PCAP_DIR, &st) == 0);
+	assert(stat(pcap_buf_dir(), &st) == 0);
 	assert(S_ISDIR(st.st_mode));
 
 	/* Calling again should be idempotent */
 	err = pcap_buf_ensure_directory();
 	assert(err == 0);
+
+	/* Private, and held locked against systemd-tmpfiles' aging */
+	assert((st.st_mode & 0777) == 0700);
+	int fd = open(pcap_buf_dir(), O_RDONLY | O_DIRECTORY);
+	assert(fd >= 0 && flock(fd, LOCK_EX | LOCK_NB) == -1 &&
+	       errno == EWOULDBLOCK);
+	close(fd);
+
+	/* Made readable by others: replaced, served from the same place */
+	char old[PATH_MAX], served[64];
+	snprintf(old, sizeof(old), "%s", pcap_buf_dir());
+	snprintf(served, sizeof(served), "%s", pcap_buf_serve_dir());
+	assert(chmod(old, 0755) == 0);
+	char sub[PATH_MAX + 8];
+	snprintf(sub, sizeof(sub), "%s/planted", old);
+	assert(mkdir(sub, 0700) == 0);
+	assert(pcap_buf_ensure_directory() == 0);
+	assert(strcmp(old, pcap_buf_dir()) != 0);
+	assert(strcmp(served, pcap_buf_serve_dir()) == 0);
+	assert(stat(served, &st) == 0 && (st.st_mode & 0777) == 0700);
+	assert(lstat(old, &st) == -1 && errno == ENOENT);
 
 	printf("OK\n");
 	return 0;
@@ -1803,9 +1828,48 @@ int test_resize_while_storing(void)
 	return 0;
 }
 
+/*
+ * A /tmp cleaner deletes the directory and someone puts a symlink to their
+ * own directory at its name: a new directory replaces it, served from the
+ * same place, captures go there, and clean-up doesn't follow the link.
+ */
+int test_deleted_directory(void)
+{
+	char dir[PATH_MAX], victim[] = "/tmp/jt-test-victim-XXXXXX";
+	char cmd[2 * PATH_MAX], file[PATH_MAX + 8], served[64];
+	struct stat st;
+
+	printf("test_deleted_directory... ");
+
+	assert(pcap_buf_ensure_directory() == 0);
+	snprintf(dir, sizeof(dir), "%s", pcap_buf_dir());
+	snprintf(served, sizeof(served), "%s", pcap_buf_serve_dir());
+	snprintf(cmd, sizeof(cmd), "rm -rf '%s'", dir);
+	assert(system(cmd) == 0);
+	assert(mkdtemp(victim));
+	snprintf(file, sizeof(file), "%s/keep", victim);
+	assert(close(open(file, O_CREAT | O_WRONLY, 0600)) == 0);
+	assert(symlink(victim, dir) == 0);
+
+	assert(pcap_buf_ensure_directory() == 0);
+	assert(strcmp(dir, pcap_buf_dir()) != 0);
+	assert(strcmp(served, pcap_buf_serve_dir()) == 0);
+	assert(lstat(pcap_buf_dir(), &st) == 0 && S_ISDIR(st.st_mode));
+	pcap_buf_remove_directory();
+	assert(stat(file, &st) == 0);
+	assert(lstat(dir, &st) == 0 && S_ISLNK(st.st_mode));
+
+	unlink(dir);
+	unlink(file);
+	rmdir(victim);
+	printf("OK\n");
+	return 0;
+}
+
 int main(void)
 {
 	printf("=== pcap_buffer comprehensive tests ===\n\n");
+	assert(pcap_buf_ensure_directory() == 0);
 
 	/* Basic lifecycle */
 	assert(0 == test_init_destroy());
@@ -1874,6 +1938,7 @@ int main(void)
 	assert(0 == test_store_after_idle_gap());
 	assert(0 == test_resize_while_storing());
 
+	assert(0 == test_deleted_directory());
 	printf("\n=== All pcap_buffer tests passed ===\n");
 	return 0;
 }

@@ -132,7 +132,7 @@ static const struct lws_protocol_vhost_options pcap_mimetype = {
 static struct lws_http_mount pcap_mount = {
         .mount_next             = NULL,             /* will be set to &mount */
         .mountpoint             = "/pcap",          /* mountpoint URL */
-        .origin                 = PCAP_BUF_PCAP_DIR, /* serve from pcap dir */
+        .origin                 = NULL,             /* set to the pcap dir */
         .def                    = NULL,             /* no default filename */
         .protocol               = NULL,
         .cgienv                 = NULL,
@@ -327,9 +327,13 @@ int main(int argc, char **argv)
 
 	syslog(LOG_INFO, "Using resource path \"%s\"\n", resource_path);
 
-	/* Initialize pcap buffer with default config */
-	if (pcap_buf_ensure_directory() != 0) {
+	/* Initialize pcap buffer with default config. /pcap serves the
+	 * capture directory; without one, there is nothing to serve. */
+	if (pcap_buf_ensure_directory() == 0) {
+		pcap_mount.origin = pcap_buf_serve_dir();
+	} else {
 		syslog(LOG_WARNING, "Could not create pcap directory\n");
+		mount.mount_next = NULL;
 	}
 	if (pcap_buf_init(NULL) != 0) {
 		syslog(LOG_WARNING, "Could not initialize pcap buffer\n");
@@ -362,6 +366,7 @@ int main(int argc, char **argv)
 	pthread_mutex_unlock(&context_lock);
 	if (context == NULL) {
 		syslog(LOG_ERR, "libwebsocket init failed\n");
+		pcap_buf_remove_directory();
 		return -1;
 	}
 
@@ -386,6 +391,7 @@ int main(int argc, char **argv)
 	context = NULL;
 	pthread_mutex_unlock(&context_lock);
 	lws_context_destroy(c);
+	pcap_buf_remove_directory();
 
 #ifdef ENABLE_WEBRTC_PLAYBACK
 	/* Cleanup WebRTC bridge */
