@@ -111,9 +111,13 @@ assemble-html: createdirs
 	perl -pe 's|##PAKO-JS##|$(PAKO_JS)|g' -i ${TPL}
 
 WEB_ROOT = $(abspath ${DESTDIR}$(WEB_SERVER_DOCUMENT_ROOT))
+.PHONY: check-install
+check-install:
+	@test -f ${OUT}/index.html || { echo "make install: run make first"; exit 1; }
+
 # Explicit modes, so the service user can read the files whatever the umask
 # (umask 022 covers parent directories that install -d creates).
-install:
+install: check-install
 	umask 022 && cd ${OUT} && find . -type d | while read -r d; do \
 		install -d -m 0755 "${WEB_ROOT}/$$d" || exit 1; done
 	cd ${OUT} && find . -type f | while read -r f; do \

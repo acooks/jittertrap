@@ -14,6 +14,8 @@ messages/jt_msg_*.o
 messages/jt_messages.o
 messages/test-packing
 server/jt-server
+server/jt-server.install
+server/.pkglibdir
 server/test-mq
 server/test-mq-mt
 server/test-ws-origin

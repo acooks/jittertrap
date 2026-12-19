@@ -8,6 +8,7 @@ export DEFINES
 SUBDIRS = deps/toptalk messages server cli-client html5-client docs
 CLEANDIRS = $(SUBDIRS:%=clean-%)
 TESTDIRS = $(SUBDIRS:%=test-%)
+INSTALLDIRS = server cli-client html5-client
 
 .PHONY: all $(SUBDIRS) help config
 
@@ -21,7 +22,7 @@ help:
 	@echo "Targets:"
 	@echo "  all                Build everything (default)"
 	@echo "  clean              Remove build artifacts"
-	@echo "  install            Install to DESTDIR (default: /)"
+	@echo "  install            Install to DESTDIR (default: /); run make first"
 	@echo "  test               Run all tests"
 	@echo "  config             Show current build configuration"
 	@echo "  help               Show this help message"
@@ -105,8 +106,9 @@ deps-libdatachannel:
 		echo "         run 'git submodule update deps/libdatachannel' to use it."; \
 	fi
 
-# Server depends on libdatachannel when WebRTC is enabled
-ifeq ($(ENABLE_WEBRTC_PLAYBACK), 1)
+# Server depends on the bundled libdatachannel when WebRTC is enabled and
+# LIBDATACHANNEL_DIR doesn't name another copy
+ifeq ($(ENABLE_WEBRTC_PLAYBACK)$(LIBDATACHANNEL_DIR), 1)
 server: | messages deps/toptalk deps-libdatachannel
 else
 server: | messages deps/toptalk
@@ -148,10 +150,12 @@ $(CLEANDIRS):
 	@echo "Cleaning $@"
 	@$(MAKE) --silent -C $(@:clean-%=%) clean
 
-install: all
-	install -d ${DESTDIR}/usr/bin/
-	install -m 0755 server/jt-server ${DESTDIR}/usr/bin/
-	$(MAKE) -C html5-client install
+# Copies what `make` built, like `cmake --install`: run make first. It never
+# builds, so `sudo make install` writes nothing as root into the source tree.
+install: override DESTDIR := $(abspath $(DESTDIR))
+install:
+	for d in $(INSTALLDIRS); do $(MAKE) -C $$d check-install || exit 1; done
+	for d in $(INSTALLDIRS); do $(MAKE) -C $$d install DESTDIR=$(DESTDIR) || exit 1; done
 
 test: $(TESTDIRS)
 

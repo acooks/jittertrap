@@ -30,11 +30,10 @@ Therefore, these capabilities must be retained for the entire process lifetime.
    sudo useradd -r -s /bin/false jittertrap
    ```
 
-2. **Install the binary and web content:**
+2. **Build, then install the binaries, web content and bundled libdatachannel:**
    ```bash
-   sudo install -m 755 server/jt-server /usr/bin/
-   sudo mkdir -p /usr/share/jittertrap/html
-   sudo cp -r html5-client/output/* /usr/share/jittertrap/html/
+   make
+   sudo make install
    ```
 
 3. **Install and enable service:**
