@@ -23,6 +23,7 @@
 #define PCAP_BUF_MAX_MEM_MB             2048
 #define PCAP_BUF_TRIGGER_REASON_LEN     256
 #define PCAP_BUF_FILEPATH_LEN           256
+#define PCAP_BUF_KEEP_CAPTURES          3  /* most capture files kept */
 
 /* Buffer states */
 typedef enum {

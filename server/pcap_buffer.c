@@ -165,6 +165,18 @@ static char pcap_dir[PATH_MAX];
 static int pcap_dir_fd = -1;
 static char pcap_fd_dir[32];
 
+/* The captures in the directory, oldest first. Only this process writes
+ * there, so the names are enough to find them by. */
+#define CAPTURE_NAME_LEN 64
+static struct capture {
+	char name[CAPTURE_NAME_LEN];
+	uint64_t size;
+} captures[PCAP_BUF_KEEP_CAPTURES];
+static unsigned int n_captures;
+
+/* Numbers the captures, so that no name is used twice */
+static unsigned int capture_seq;
+
 const char *pcap_buf_dir(void)
 {
 	return pcap_dir;
@@ -242,6 +254,7 @@ static void remove_dir(void)
 		err = -1;
 	if (err)
 		fprintf(stderr, "pcap_buffer: could not remove %s\n", pcap_dir);
+	n_captures = 0;
 }
 
 /*
@@ -288,6 +301,27 @@ void pcap_buf_remove_directory(void)
 	pcap_dir_fd = -1;
 	pcap_dir[0] = '\0';
 	pcap_fd_dir[0] = '\0';
+}
+
+/*
+ * Make room for a new capture: delete the oldest captures until fewer than
+ * PCAP_BUF_KEEP_CAPTURES are left, taking up at most max_bytes between them,
+ * but never the newest. Clients download a capture as soon as it is
+ * written, and a download under way keeps its file open, so captures need
+ * keeping only briefly.
+ */
+static void prune_captures(uint64_t max_bytes)
+{
+	uint64_t bytes = 0;
+
+	for (unsigned int i = 0; i < n_captures; i++)
+		bytes += captures[i].size;
+	while (n_captures >= PCAP_BUF_KEEP_CAPTURES ||
+	       (n_captures > 1 && bytes > max_bytes)) {
+		unlinkat(pcap_dir_fd, captures[0].name, 0);
+		bytes -= captures[0].size;
+		memmove(captures, captures + 1, --n_captures * sizeof(*captures));
+	}
 }
 
 static void free_storage(struct pcap_storage *s)
@@ -735,12 +769,12 @@ int pcap_buf_write_file(struct pcap_buf_trigger_result *result)
 {
 	pcap_t *pd;
 	pcap_dumper_t *dumper;
-	char name[64], fd_path[96];
+	char name[CAPTURE_NAME_LEN], fd_path[96];
 	int fd = -1;
 	struct timeval start_time, end_time;
 	uint32_t idx, count;
 	uint32_t packets_written = 0;
-	int datalink_type;
+	int datalink_type, write_err, saved_errno;
 	struct stat st;
 
 	if (!result)
@@ -772,6 +806,7 @@ int pcap_buf_write_file(struct pcap_buf_trigger_result *result)
 		fprintf(stderr, "pcap_buffer: no capture directory\n");
 		goto fail;
 	}
+	prune_captures(buf.config.max_memory_bytes);
 
 	pd = pcap_open_dead(datalink_type, buf.config.snaplen);
 	if (!pd) {
@@ -779,28 +814,19 @@ int pcap_buf_write_file(struct pcap_buf_trigger_result *result)
 		goto fail;
 	}
 
-	/* capture_<trigger time>.pcap, with -1, -2... if another capture was
-	 * triggered in the same second. Created here, never an existing file
-	 * or link, then opened for libpcap through the directory's fd. */
-	for (int n = 0; n < 100 && fd < 0; n++) {
-		char suffix[8] = "";
-
-		if (n)
-			snprintf(suffix, sizeof(suffix), "-%d", n);
-		snprintf(name, sizeof(name), "capture_%ld%s.pcap",
-		         (long)buf.trigger_time.tv_sec, suffix);
-		/* The client is sent this path's basename to download */
-		if (snprintf(result->filepath, sizeof(result->filepath),
-		             "%s/%s", pcap_dir, name) >=
-		    (int)sizeof(result->filepath)) {
-			errno = ENAMETOOLONG;
-			break;
-		}
+	/* capture_<trigger time>-<sequence>.pcap: never a name already sent
+	 * to clients, even if that capture has been deleted since or the
+	 * clock went back. Created here, never an existing file or link, then
+	 * opened for libpcap through the directory's fd. The client is sent
+	 * the path's basename to download. */
+	snprintf(name, sizeof(name), "capture_%ld-%u.pcap",
+	         (long)buf.trigger_time.tv_sec, ++capture_seq);
+	if (snprintf(result->filepath, sizeof(result->filepath), "%s/%s",
+	             pcap_dir, name) >= (int)sizeof(result->filepath))
+		errno = ENAMETOOLONG;
+	else
 		fd = openat(pcap_dir_fd, name, O_WRONLY | O_CREAT | O_EXCL |
 		            O_NOFOLLOW | O_CLOEXEC, 0600);
-		if (fd < 0 && errno != EEXIST)
-			break;
-	}
 	if (fd >= 0)
 		close(fd);
 	snprintf(fd_path, sizeof(fd_path), "%s/%s", pcap_fd_dir, name);
@@ -835,14 +861,26 @@ int pcap_buf_write_file(struct pcap_buf_trigger_result *result)
 		idx = (idx + 1) % buf.entry_capacity;
 	}
 
-	/* Close pcap file */
+	/* pcap_dump doesn't report errors, such as a full disk: they stay
+	 * on the stream, along with any from flushing it */
+	pcap_dump_flush(dumper);
+	write_err = ferror(pcap_dump_file(dumper));
+	saved_errno = errno;
 	pcap_dump_close(dumper);
 	pcap_close(pd);
+	if (write_err) {
+		fprintf(stderr, "pcap_buffer: can't write %s: %s\n",
+		        result->filepath, strerror(saved_errno));
+		unlinkat(pcap_dir_fd, name, 0);
+		goto fail;
+	}
 
 	/* Get file size */
 	if (fstatat(pcap_dir_fd, name, &st, AT_SYMLINK_NOFOLLOW) == 0) {
 		result->file_size = st.st_size;
 	}
+	captures[n_captures].size = result->file_size;
+	memcpy(captures[n_captures++].name, name, sizeof(name));
 
 	result->packet_count = packets_written;
 	result->duration_sec = buf.config.pre_trigger_sec +
