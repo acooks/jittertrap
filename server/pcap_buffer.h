@@ -23,7 +23,6 @@
 #define PCAP_BUF_MAX_MEM_MB             2048
 #define PCAP_BUF_TRIGGER_REASON_LEN     256
 #define PCAP_BUF_FILEPATH_LEN           256
-#define PCAP_BUF_PCAP_DIR               "/tmp/jittertrap/pcap"
 
 /* Buffer states */
 typedef enum {
@@ -188,9 +187,20 @@ uint32_t pcap_buf_calculate_optimal_size(uint32_t duration_sec,
                                          uint64_t bitrate_bps);
 
 /*
- * Ensure the pcap output directory exists.
+ * Create the private directory captures are written to, or check that it
+ * is still there and private, replacing it if not.
  * Returns 0 on success, -1 on failure.
  */
 int pcap_buf_ensure_directory(void);
+
+/* The capture directory, or "" before pcap_buf_ensure_directory succeeds. */
+const char *pcap_buf_dir(void);
+
+/* The path to serve captures from: the directory as this process holds it
+ * open, which stays the same if the directory is replaced. */
+const char *pcap_buf_serve_dir(void);
+
+/* Remove the capture directory and the captures in it. */
+void pcap_buf_remove_directory(void);
 
 #endif /* PCAP_BUFFER_H */

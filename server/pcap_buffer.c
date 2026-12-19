@@ -27,7 +27,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <unistd.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <sys/sysinfo.h>
 #include <time.h>
@@ -149,32 +154,140 @@ uint32_t pcap_buf_calculate_optimal_size(uint32_t duration_sec,
 }
 
 /*
- * Ensure pcap output directory exists
+ * Where captures are written: set by pcap_buf_ensure_directory, cleared by
+ * pcap_buf_remove_directory. Captures hold the traffic of every host on the
+ * interface, so the directory is private, and once it is made it is used
+ * only through pcap_dir_fd, never by a path someone else could swap: files
+ * are created with openat, and written and served (pcap_buf_serve_dir)
+ * through /proc/self/fd/<pcap_dir_fd>.
+ */
+static char pcap_dir[PATH_MAX];
+static int pcap_dir_fd = -1;
+static char pcap_fd_dir[32];
+
+const char *pcap_buf_dir(void)
+{
+	return pcap_dir;
+}
+
+const char *pcap_buf_serve_dir(void)
+{
+	return pcap_fd_dir;
+}
+
+/* Ours, closed to everyone else, and not deleted (by a /tmp cleaner) */
+static int dir_is_private(int fd)
+{
+	struct stat st;
+
+	return fstat(fd, &st) == 0 && S_ISDIR(st.st_mode) &&
+	       st.st_uid == geteuid() && !(st.st_mode & 077) && st.st_nlink;
+}
+
+/*
+ * Make a directory with mkdtemp (mode 0700, unpredictable name) in $TMPDIR
+ * or /tmp: private to the service under systemd's PrivateTmp=, shared
+ * otherwise. Return it open and holding a shared lock, which keeps
+ * systemd-tmpfiles from aging it (it locks what it scans only briefly, so
+ * the blocking lock waits only briefly).
+ */
+static int make_dir(char path[PATH_MAX])
+{
+	const char *base = getenv("TMPDIR");
+	int fd;
+
+	if (!base || base[0] != '/')
+		base = "/tmp";
+	if (snprintf(path, PATH_MAX, "%s/jittertrap-XXXXXX", base) >=
+	        PATH_MAX ||
+	    !mkdtemp(path))
+		return -1;
+	fd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+	if (fd >= 0 && dir_is_private(fd) && flock(fd, LOCK_SH) == 0)
+		return fd;
+	if (fd >= 0)
+		close(fd);
+	rmdir(path);
+	return -1;
+}
+
+/*
+ * Empty the directory we hold open, via pcap_dir_fd (not its path), then
+ * rmdir pcap_dir only if it is still that directory. Logs if anything,
+ * the directory included, is left.
+ */
+static void remove_dir(void)
+{
+	struct stat ours, there;
+	struct dirent *e;
+	int rfd = openat(pcap_dir_fd, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	DIR *d = rfd >= 0 ? fdopendir(rfd) : NULL;
+	int err = 0;
+
+	if (!d) {
+		if (rfd >= 0)
+			close(rfd);
+		err = -1;
+	} else {
+		while ((e = readdir(d)))
+			if (strcmp(e->d_name, ".") && strcmp(e->d_name, "..") &&
+			    unlinkat(pcap_dir_fd, e->d_name, 0) &&
+			    unlinkat(pcap_dir_fd, e->d_name, AT_REMOVEDIR))
+				err = -1;
+		closedir(d);
+	}
+	if (fstat(pcap_dir_fd, &ours) == 0 && lstat(pcap_dir, &there) == 0 &&
+	    ours.st_dev == there.st_dev && ours.st_ino == there.st_ino &&
+	    rmdir(pcap_dir))
+		err = -1;
+	if (err)
+		fprintf(stderr, "pcap_buffer: could not remove %s\n", pcap_dir);
+}
+
+/*
+ * Make the directory, or replace one that was deleted (by a cleaner that
+ * ignores the lock) or made accessible to others, removing the old one.
+ * The replacement takes over pcap_dir_fd's number, so pcap_buf_serve_dir
+ * doesn't change.
  */
 int pcap_buf_ensure_directory(void)
 {
-	struct stat st;
-	int err;
+	char path[PATH_MAX];
+	int fd;
 
-	/* Check if directory exists */
-	if (stat(PCAP_BUF_PCAP_DIR, &st) == 0) {
-		if (S_ISDIR(st.st_mode))
-			return 0;
-		/* Exists but not a directory */
+	if (pcap_dir_fd >= 0 && dir_is_private(pcap_dir_fd))
+		return 0;
+	fd = make_dir(path);
+	if (fd < 0)
 		return -1;
+	if (pcap_dir_fd < 0) {
+		pcap_dir_fd = fd;
+		snprintf(pcap_fd_dir, sizeof(pcap_fd_dir), "/proc/self/fd/%d", fd);
+	} else {
+		int err;
+
+		remove_dir();
+		err = dup3(fd, pcap_dir_fd, O_CLOEXEC);
+
+		close(fd);
+		if (err < 0) {
+			rmdir(path);
+			return -1;
+		}
 	}
-
-	/* Create parent directory first */
-	err = mkdir("/tmp/jittertrap", 0755);
-	if (err && errno != EEXIST)
-		return -1;
-
-	/* Create pcap directory */
-	err = mkdir(PCAP_BUF_PCAP_DIR, 0755);
-	if (err && errno != EEXIST)
-		return -1;
-
+	memcpy(pcap_dir, path, sizeof(pcap_dir));
 	return 0;
+}
+
+void pcap_buf_remove_directory(void)
+{
+	if (pcap_dir_fd < 0)
+		return;
+	remove_dir();
+	close(pcap_dir_fd);
+	pcap_dir_fd = -1;
+	pcap_dir[0] = '\0';
+	pcap_fd_dir[0] = '\0';
 }
 
 static void free_storage(struct pcap_storage *s)
@@ -314,9 +427,6 @@ int pcap_buf_init(struct pcap_buf_config *config)
 
 	/* A previous buffer, if this re-initialised one */
 	free_storage(&s);
-
-	/* Ensure output directory exists */
-	pcap_buf_ensure_directory();
 
 	fprintf(stderr, "pcap_buffer: initialized with %u MB max memory, "
 	        "%u entry capacity\n",
@@ -625,6 +735,8 @@ int pcap_buf_write_file(struct pcap_buf_trigger_result *result)
 {
 	pcap_t *pd;
 	pcap_dumper_t *dumper;
+	char name[64], fd_path[96];
+	int fd = -1;
 	struct timeval start_time, end_time;
 	uint32_t idx, count;
 	uint32_t packets_written = 0;
@@ -654,22 +766,51 @@ int pcap_buf_write_file(struct pcap_buf_trigger_result *result)
 	start_time = tv_sub_sec(buf.trigger_time, buf.config.pre_trigger_sec);
 	end_time = tv_add_sec(buf.trigger_time, buf.config.post_trigger_sec);
 
-	/* Generate filename */
-	snprintf(result->filepath, sizeof(result->filepath),
-	         "%s/capture_%ld.pcap", PCAP_BUF_PCAP_DIR,
-	         (long)buf.trigger_time.tv_sec);
+	/* No directory from startup means none is served at /pcap: don't
+	 * make one now. */
+	if (pcap_dir_fd < 0 || pcap_buf_ensure_directory() != 0) {
+		fprintf(stderr, "pcap_buffer: no capture directory\n");
+		goto fail;
+	}
 
-	/* Open pcap for writing */
 	pd = pcap_open_dead(datalink_type, buf.config.snaplen);
 	if (!pd) {
 		fprintf(stderr, "pcap_buffer: pcap_open_dead failed\n");
 		goto fail;
 	}
 
-	dumper = pcap_dump_open(pd, result->filepath);
+	/* capture_<trigger time>.pcap, with -1, -2... if another capture was
+	 * triggered in the same second. Created here, never an existing file
+	 * or link, then opened for libpcap through the directory's fd. */
+	for (int n = 0; n < 100 && fd < 0; n++) {
+		char suffix[8] = "";
+
+		if (n)
+			snprintf(suffix, sizeof(suffix), "-%d", n);
+		snprintf(name, sizeof(name), "capture_%ld%s.pcap",
+		         (long)buf.trigger_time.tv_sec, suffix);
+		/* The client is sent this path's basename to download */
+		if (snprintf(result->filepath, sizeof(result->filepath),
+		             "%s/%s", pcap_dir, name) >=
+		    (int)sizeof(result->filepath)) {
+			errno = ENAMETOOLONG;
+			break;
+		}
+		fd = openat(pcap_dir_fd, name, O_WRONLY | O_CREAT | O_EXCL |
+		            O_NOFOLLOW | O_CLOEXEC, 0600);
+		if (fd < 0 && errno != EEXIST)
+			break;
+	}
+	if (fd >= 0)
+		close(fd);
+	snprintf(fd_path, sizeof(fd_path), "%s/%s", pcap_fd_dir, name);
+	dumper = fd >= 0 ? pcap_dump_open(pd, fd_path) : NULL;
 	if (!dumper) {
-		fprintf(stderr, "pcap_buffer: pcap_dump_open failed: %s\n",
-		        pcap_geterr(pd));
+		fprintf(stderr, "pcap_buffer: can't create %s: %s\n",
+		        result->filepath, fd >= 0 ? pcap_geterr(pd) :
+		        strerror(errno));
+		if (fd >= 0)
+			unlinkat(pcap_dir_fd, name, 0);
 		pcap_close(pd);
 		goto fail;
 	}
@@ -699,7 +840,7 @@ int pcap_buf_write_file(struct pcap_buf_trigger_result *result)
 	pcap_close(pd);
 
 	/* Get file size */
-	if (stat(result->filepath, &st) == 0) {
+	if (fstatat(pcap_dir_fd, name, &st, AT_SYMLINK_NOFOLLOW) == 0) {
 		result->file_size = st.st_size;
 	}
 
