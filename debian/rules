@@ -1,8 +1,53 @@
 #!/usr/bin/make -f
-# -*- makefile -*-
 
-# Uncomment this to turn on verbose mode.
-#export DH_VERBOSE=1
+export DEB_BUILD_MAINT_OPTIONS = hardening=+all
+
+# make install puts the bundled libdatachannel, private to jt-server, in
+# PKGLIBDIR, outside the linker's search path. Pinned so that dh_shlibdeps -l
+# looks where make installs it.
+PRIVLIB = /usr/lib/jittertrap
+MAKE_VARS = BUILD_TYPE=release PKGLIBDIR=$(PRIVLIB)
 
 %:
-	dh  $@
+	dh $@ --no-parallel
+
+# make clean keeps the bundled libdatachannel build, which may be for another
+# distro or the host; the package must build its own. In a bind-mounted
+# checkout this also removes the host's build, which make rebuilds on demand.
+override_dh_auto_clean:
+	dh_auto_clean
+	rm -rf deps/libdatachannel/build deps/libdatachannel/install
+
+override_dh_auto_build:
+	dh_auto_build -- $(MAKE_VARS)
+
+# The test suite needs root and network namespaces; CI runs it separately.
+override_dh_auto_test:
+
+override_dh_auto_install:
+	dh_auto_install -- $(MAKE_VARS)
+
+# The deploy guide shares README.md's name, and the bundled MIT and BSD
+# libraries' notices must travel with the binaries.
+DOCDIR = debian/jittertrap/usr/share/doc/jittertrap
+LICDIR = $(DOCDIR)/licenses
+override_dh_installdocs:
+	dh_installdocs
+	install -m 0644 deploy/README.md $(DOCDIR)/README.deploy.md
+	for f in json/LICENSE.MIT libsrtp/LICENSE plog/LICENSE usrsctp/LICENSE.md; do \
+		install -D -m 0644 deps/libdatachannel/deps/$$f $(LICDIR)/$${f%%/*}; \
+	done
+
+override_dh_shlibdeps:
+	dh_shlibdeps -l debian/jittertrap$(PRIVLIB)
+
+# Private library: no shlibs file, no ldconfig trigger.
+override_dh_makeshlibs:
+
+# Leave the services off until the admin enables one: both bind to every
+# address and the full one can impair traffic on any interface. Not
+# --no-start, which would also drop the stop on remove and the restart on
+# upgrade; deb-systemd-invoke doesn't start a disabled unit anyway.
+override_dh_installsystemd:
+	dh_installsystemd --no-enable
+	dh_installsystemd --no-enable --name=jittertrap-monitor

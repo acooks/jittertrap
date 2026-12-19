@@ -1,3 +1,14 @@
+jittertrap (0.09) unstable; urgency=medium
+
+  * First release since 0.08: TCP RTT and window analysis, RTP video and
+    audio stream detection with WebRTC playback, a rolling packet capture
+    with trigger-based download, netem rate limits, a live interface list,
+    and a least-privilege systemd deployment.
+  * Packaging: build against current Debian and Ubuntu, ship the bundled
+    libdatachannel privately, and install the systemd units disabled.
+
+ -- Andrew Cooks <acooks@rationali.st>  Sat, 19 Dec 2026 17:08:47 +1000
+
 jittertrap (0.08) UNRELEASED; urgency=low
 
   * First package

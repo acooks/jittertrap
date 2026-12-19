@@ -46,7 +46,18 @@ Please use [GitHub Discussions](https://github.com/acooks/jittertrap/discussions
 
 ## Installing JitterTrap
 
-We're aiming to release packages for Fedora, Ubuntu and OpenWRT and **would appreciate help with that**.
+[Releases](https://github.com/acooks/jittertrap/releases) carry `.deb` packages for Ubuntu 22.04, 24.04 and 26.04 and Debian 12 and 13, on amd64 and arm64. Download the one for your system and install it with apt, which pulls in the dependencies:
+
+    sudo apt install ./jittertrap_0.09_ubuntu24.04_amd64.deb
+
+The package installs two systemd services and enables neither. Pick one; both listen on port 8080 on every address, so restrict access to that port first:
+
+    sudo systemctl enable --now jittertrap           # measurement and impairments
+    sudo systemctl enable --now jittertrap-monitor   # measurement only
+
+See [deploy/README.md](deploy/README.md) for the capabilities each service needs.
+
+Packages for Fedora and OpenWRT are not available yet; **help with those would be appreciated**.
 
 ## Building JitterTrap
 ### Dependencies
@@ -71,9 +82,7 @@ Build dependencies:
 
     sudo apt-get install libnl-3-dev libnl-route-3-dev libnl-genl-3-dev libjansson-dev libwebsockets-dev libncurses5-dev libpcap-dev pkgconf
 
-Run-time dependencies:
-
-    sudo apt-get install libnl-3-200 libnl-route-3-200 libnl-genl-3-200 libjansson4 libwebsockets6
+WebRTC playback also needs `cmake` and `libssl-dev` to build the bundled libdatachannel.
 
 ### Compiling JitterTrap
 

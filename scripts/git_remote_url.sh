@@ -2,9 +2,9 @@
 
 is_git_repo=$(git status) || exit 0;
 
-curr_branch=$(git rev-parse --abbrev-ref HEAD);
-curr_remote=$(git config branch.$curr_branch.remote || echo "unknown");
-remote_url=$(git ls-remote --get-url $curr_remote || echo "unknown");
+# The current branch's remote, else origin (e.g. a tag build's detached HEAD).
+remote_url=$(git ls-remote --get-url || echo "unknown");
 
-# use sed to escape the / characters. "&" corresponds to the found pattern.
-echo $remote_url | sed -e 's/[\/&]/\\&/g'
+# Drop any credentials (user:token@), which would otherwise be shipped in the
+# web UI, then escape / and & for the sed that uses the result.
+echo "$remote_url" | sed -e 's#://[^/@]*@#://#' -e 's/[\/&]/\\&/g'
