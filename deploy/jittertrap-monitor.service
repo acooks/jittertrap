@@ -2,6 +2,9 @@
 Description=JitterTrap Network Analysis Server (Monitor Only)
 Documentation=https://github.com/acooks/jittertrap
 After=network.target
+# Run one or the other (both listen on port 8080): starting one stops
+# the other
+Conflicts=jittertrap.service
 
 [Service]
 Type=simple

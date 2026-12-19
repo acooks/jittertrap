@@ -9,6 +9,8 @@
 
 #define _POSIX_C_SOURCE 200809L
 #include <assert.h>
+#include <dirent.h>
+#include <signal.h>
 #include <stdio.h>
 #include <string.h>
 #include <errno.h>
@@ -19,6 +21,7 @@
 #include <time.h>
 #include <sys/time.h>
 #include <sys/file.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -836,7 +839,6 @@ int test_write_file(void)
 	assert(strstr(result.filepath, ".pcap") != NULL);
 
 	/* Cleanup */
-	unlink(result.filepath);
 
 	free(data);
 	pcap_buf_destroy();
@@ -902,7 +904,6 @@ int test_write_file_contents(void)
 	assert(result.packet_count == 5);
 
 	/* Cleanup */
-	unlink(result.filepath);
 
 	free(data);
 	pcap_buf_destroy();
@@ -1309,7 +1310,6 @@ int test_pre_trigger_window(void)
 	/* Should have 2 packets (the ones within pre_trigger_sec window) */
 	assert(packet_count == 2);
 
-	unlink(result.filepath);
 	free(data);
 	pcap_buf_destroy();
 
@@ -1470,8 +1470,6 @@ int test_sequential_captures(void)
 	assert(strcmp(result1.filepath, result2.filepath) != 0);
 
 	/* Cleanup */
-	unlink(result1.filepath);
-	unlink(result2.filepath);
 	free(data);
 	pcap_buf_destroy();
 
@@ -1519,7 +1517,6 @@ int test_pcap_datalink_in_file(void)
 	assert(pcap_datalink(pd) == DLT_LINUX_SLL);
 	pcap_close(pd);
 
-	unlink(result.filepath);
 	free(data);
 	pcap_buf_destroy();
 
@@ -1585,7 +1582,6 @@ int test_store_during_triggered(void)
 	/* Should have at least the pre-trigger packet */
 	assert(packet_count >= 1);
 
-	unlink(result.filepath);
 	free(data);
 	pcap_buf_destroy();
 
@@ -1694,7 +1690,6 @@ static int write_and_check_tags(uint32_t (*tag_len)(uint32_t))
 		n++;
 	}
 	pcap_close(pd);
-	unlink(result.filepath);
 	return n;
 }
 
@@ -1811,7 +1806,6 @@ int test_resize_while_storing(void)
 		if (i % 20 == 0) {
 			assert(pcap_buf_trigger("concurrent") == 0);
 			assert(pcap_buf_write_file(&result) == 0);
-			unlink(result.filepath);
 		}
 	}
 	storing = 0;
@@ -1862,6 +1856,138 @@ int test_deleted_directory(void)
 	unlink(dir);
 	unlink(file);
 	rmdir(victim);
+	printf("OK\n");
+	return 0;
+}
+
+/* Start a buffer that writes a capture as soon as it is triggered */
+static void start_capturing(struct pcap_buf_config *cfg)
+{
+	cfg->post_trigger_sec = 0;
+	assert(pcap_buf_init(cfg) == 0);
+	assert(pcap_buf_enable() == 0);
+}
+
+static void store_packets(uint32_t n, uint8_t *data)
+{
+	for (uint32_t i = 0; i < n; i++) {
+		struct pcap_pkthdr hdr = make_pkthdr(1000, time(NULL), 0);
+
+		assert(pcap_buf_store_packet(&hdr, data) == 0);
+	}
+}
+
+/* Store a packet, trigger and write; the result is the capture written */
+static int capture_one(struct pcap_buf_trigger_result *result, uint8_t *data)
+{
+	store_packets(1, data);
+	assert(pcap_buf_trigger("test") == 0);
+	return pcap_buf_write_file(result);
+}
+
+static int count_files(const char *dir)
+{
+	DIR *d = opendir(dir);
+	struct dirent *e;
+	int n = 0;
+
+	assert(d);
+	while ((e = readdir(d)))
+		n += e->d_name[0] != '.';
+	closedir(d);
+	return n;
+}
+
+/* The tests leave their captures for the buffer to delete, as it does in
+ * the server, so the directory may already hold some */
+int test_prune_captures(void)
+{
+	struct pcap_buf_config cfg = test_config();
+	struct pcap_buf_trigger_result results[PCAP_BUF_KEEP_CAPTURES + 2];
+	const int n = sizeof(results) / sizeof(results[0]);
+	uint8_t *data = make_packet_data(1000);
+
+	printf("test_prune_captures... ");
+	assert(data);
+	start_capturing(&cfg);
+
+	for (int i = 0; i < n; i++)
+		assert(capture_one(&results[i], data) == 0);
+
+	/* Only the newest are left, and no name was used twice */
+	assert(count_files(pcap_buf_dir()) == PCAP_BUF_KEEP_CAPTURES);
+	for (int i = 0; i < n; i++) {
+		assert((access(results[i].filepath, F_OK) == 0) ==
+		       (i >= n - PCAP_BUF_KEEP_CAPTURES));
+		for (int j = 0; j < i; j++)
+			assert(strcmp(results[i].filepath, results[j].filepath));
+	}
+
+	free(data);
+	pcap_buf_destroy();
+	printf("OK\n");
+	return 0;
+}
+
+/* Captures may take up at most a buffer's worth between them, besides the
+ * newest and the one being written */
+int test_prune_by_size(void)
+{
+	struct pcap_buf_config cfg = test_config();
+	struct pcap_buf_trigger_result result;
+	uint8_t *data = make_packet_data(1000);
+
+	printf("test_prune_by_size... ");
+	assert(data);
+	start_capturing(&cfg);
+
+	/* Captures of a full buffer: two take up more than a buffer's worth */
+	for (int i = 0; i < 3; i++) {
+		store_packets(cfg.max_memory_bytes / 1000, data);
+		assert(capture_one(&result, data) == 0);
+		assert(result.file_size * 2 > cfg.max_memory_bytes);
+	}
+	assert(count_files(pcap_buf_dir()) == 2);
+
+	free(data);
+	pcap_buf_destroy();
+	printf("OK\n");
+	return 0;
+}
+
+/* A capture that can't be written in full (here, past a file size limit,
+ * like a full disk) fails, and leaves no file behind */
+int test_write_error(void)
+{
+	struct pcap_buf_config cfg = test_config();
+	struct pcap_buf_trigger_result result;
+	struct rlimit old, small = { .rlim_cur = 2000 };
+	uint8_t *data = make_packet_data(1000);
+
+	printf("test_write_error... ");
+	assert(data);
+	start_capturing(&cfg);
+	store_packets(10, data);
+
+	assert(getrlimit(RLIMIT_FSIZE, &old) == 0);
+	small.rlim_max = old.rlim_max;
+	signal(SIGXFSZ, SIG_IGN);
+	assert(setrlimit(RLIMIT_FSIZE, &small) == 0);
+	assert(capture_one(&result, data) == -1);
+	assert(setrlimit(RLIMIT_FSIZE, &old) == 0);
+	signal(SIGXFSZ, SIG_DFL);
+
+	assert(!result.success);
+	assert(access(result.filepath, F_OK) == -1 && errno == ENOENT);
+	assert(pcap_buf_get_state() == PCAP_BUF_STATE_RECORDING);
+
+	/* and the next one works: the 10 packets, the failed capture's and
+	 * its own */
+	assert(capture_one(&result, data) == 0);
+	assert(result.packet_count == 12);
+
+	free(data);
+	pcap_buf_destroy();
 	printf("OK\n");
 	return 0;
 }
@@ -1938,6 +2064,9 @@ int main(void)
 	assert(0 == test_store_after_idle_gap());
 	assert(0 == test_resize_while_storing());
 
+	assert(0 == test_prune_captures());
+	assert(0 == test_prune_by_size());
+	assert(0 == test_write_error());
 	assert(0 == test_deleted_directory());
 	printf("\n=== All pcap_buffer tests passed ===\n");
 	return 0;
