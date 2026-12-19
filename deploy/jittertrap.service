@@ -1,7 +1,11 @@
 [Unit]
 Description=JitterTrap Network Analysis Server
 Documentation=https://github.com/acooks/jittertrap
-After=network.target
+# Run one or the other (both listen on port 8080): starting one stops
+# the other. Any ordering between them makes systemd finish the stop
+# before the start, in both directions, so the monitor unit needs none.
+Conflicts=jittertrap-monitor.service
+After=network.target jittertrap-monitor.service
 
 [Service]
 Type=simple

@@ -61,7 +61,7 @@ Alpine 3.22 to 3.25. The package is signed with a throwaway build key, hence `--
 
     apk add --allow-untrusted ./jittertrap-0.09-r0_alpine3.25_x86_64.apk
 
-Each package installs two services and enables neither. Pick one; both listen on port 8080 on every address, so restrict access to that port first. With systemd:
+Each package installs two services and enables neither. Enable one only: only one can run at a time. Both listen on port 8080 on every address, so restrict access to that port first. With systemd:
 
     sudo systemctl enable --now jittertrap           # measurement and impairments
     sudo systemctl enable --now jittertrap-monitor   # measurement only
@@ -69,6 +69,11 @@ Each package installs two services and enables neither. Pick one; both listen on
 With OpenRC (Alpine):
 
     rc-update add jittertrap && rc-service jittertrap start   # or jittertrap-monitor
+
+To switch, disable the one you have first, or either may start at the next boot:
+
+    sudo systemctl disable --now jittertrap && sudo systemctl enable --now jittertrap-monitor
+    rc-update del jittertrap && rc-service jittertrap stop     # OpenRC, then add the other
 
 See [deploy/README.md](deploy/README.md) for the capabilities each service needs.
 

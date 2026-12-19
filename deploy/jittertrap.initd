@@ -1,8 +1,9 @@
 #!/sbin/openrc-run
 # OpenRC service for JitterTrap. Installed as jittertrap (measurement and
 # impairments) and as a jittertrap-monitor symlink (measurement only: without
-# CAP_NET_ADMIN it can't change the network). Both listen on port 8080 on
-# every address; set command_args in /etc/conf.d/<service> to change that.
+# CAP_NET_ADMIN it can't change the network). Only one may run, whatever
+# ports they use. Both listen on port 8080 on every address; set
+# command_args in /etc/conf.d/<service> to change that.
 
 description="JitterTrap network measurement and impairment"
 supervisor=supervise-daemon
@@ -13,11 +14,24 @@ no_new_privs=yes
 respawn_delay=5
 
 case "$RC_SVCNAME" in
-jittertrap-monitor) capabilities="^cap_net_raw,^cap_sys_nice" ;;
-*) capabilities="^cap_net_raw,^cap_net_admin,^cap_sys_nice" ;;
+jittertrap-monitor)
+	capabilities="^cap_net_raw,^cap_sys_nice"
+	other=jittertrap
+	;;
+*)
+	capabilities="^cap_net_raw,^cap_net_admin,^cap_sys_nice"
+	other=jittertrap-monitor
+	;;
 esac
 
 depend() {
 	need net
 	after firewall
+}
+
+start_pre() {
+	if service_started "$other"; then
+		eerror "$other is running; stop it first"
+		return 1
+	fi
 }
