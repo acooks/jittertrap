@@ -1,0 +1,7 @@
+#!/bin/sh
+# Don't leave a service running from a binary that is about to be removed.
+command -v rc-service >/dev/null || exit 0
+for svc in jittertrap jittertrap-monitor; do
+	rc-service --ifstarted --quiet "$svc" stop
+done
+exit 0
