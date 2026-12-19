@@ -190,3 +190,25 @@ location / {
 
 The client selects `wss://` automatically when the page is served over HTTPS,
 so no client configuration is needed.
+
+### Restrict who can reach it
+
+JitterTrap has no login of its own. Anyone who can open the page can start
+packet captures and change the impairments on the monitored interface, so
+limit access before exposing it:
+
+1. **Make `jt-server` reachable only through the proxy:** add `-i lo` to
+   `ExecStart` so it listens on loopback only. Otherwise port 8080 stays open
+   on every interface and bypasses nginx. Then run
+   `sudo systemctl daemon-reload && sudo systemctl restart jittertrap`, and
+   check that `ss -ltn 'sport = :8080'` lists only loopback addresses
+   (`127.0.0.1`, `[::1]`).
+2. **Restrict access in nginx:** uncomment either the `auth_basic` lines
+   (create the password file with `htpasswd`, from apache2-utils or
+   httpd-tools) or the `allow`/`deny` lines in the example's `location`
+   block. Browsers send the same credentials with the websocket upgrade, so
+   the live feed keeps working.
+
+This limits who can reach JitterTrap, but `jt-server` does not yet check the
+websocket `Origin` header, so a malicious page open in an allowed user's
+browser can still connect to it.

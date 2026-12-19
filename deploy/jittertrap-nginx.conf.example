@@ -9,6 +9,10 @@
 #   # set server_name below, then obtain a cert (also adds the 80->443 redirect):
 #   sudo certbot --nginx -d jittertrap.example.com
 #   sudo nginx -t && sudo systemctl reload nginx
+#
+# JitterTrap has no login of its own: also run jt-server with `-i lo` so
+# port 8080 is reachable only through this proxy, and restrict access
+# below. See "Restrict who can reach it" in deploy/README.md.
 
 # Translate the websocket Upgrade header so connections are proxied
 # correctly. Must live in the http context (i.e. a conf.d/ file).
@@ -41,5 +45,13 @@ server {
 
         # Keep long-lived websocket connections open.
         proxy_read_timeout 86400;
+
+        # Restrict access: require a password (create the file with
+        # htpasswd) ...
+        # auth_basic           "JitterTrap";
+        # auth_basic_user_file /etc/nginx/jittertrap.htpasswd;
+        # ... or allow only trusted networks:
+        # allow 192.0.2.0/24;
+        # deny  all;
     }
 }
