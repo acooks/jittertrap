@@ -49,36 +49,29 @@ int jt_pcap_config_printer(void *data, char *out, int len)
 int jt_pcap_config_unpacker(json_t *root, void **data)
 {
 	json_t *params;
-	json_t *val;
 	struct jt_msg_pcap_config *cfg;
 
 	params = json_object_get(root, "p");
-	if (!params)
+	if (!json_is_object(params))
 		return -1;
 
-	cfg = calloc(1, sizeof(struct jt_msg_pcap_config));
+	/* Absent fields default to 0; present ones must fit a uint32_t */
+	json_int_t enabled = 0, mem = 0, dur = 0, pre = 0, post = 0;
+	if (jt_msg_get_uint(params, "enabled", UINT32_MAX, &enabled) < 0 ||
+	    jt_msg_get_uint(params, "max_memory_mb", UINT32_MAX, &mem) < 0 ||
+	    jt_msg_get_uint(params, "duration_sec", UINT32_MAX, &dur) < 0 ||
+	    jt_msg_get_uint(params, "pre_trigger_sec", UINT32_MAX, &pre) < 0 ||
+	    jt_msg_get_uint(params, "post_trigger_sec", UINT32_MAX, &post) < 0)
+		return -1;
+
+	cfg = malloc(sizeof(struct jt_msg_pcap_config));
 	if (!cfg)
 		return -1;
-
-	val = json_object_get(params, "enabled");
-	if (val && json_is_integer(val))
-		cfg->enabled = json_integer_value(val);
-
-	val = json_object_get(params, "max_memory_mb");
-	if (val && json_is_integer(val))
-		cfg->max_memory_mb = json_integer_value(val);
-
-	val = json_object_get(params, "duration_sec");
-	if (val && json_is_integer(val))
-		cfg->duration_sec = json_integer_value(val);
-
-	val = json_object_get(params, "pre_trigger_sec");
-	if (val && json_is_integer(val))
-		cfg->pre_trigger_sec = json_integer_value(val);
-
-	val = json_object_get(params, "post_trigger_sec");
-	if (val && json_is_integer(val))
-		cfg->post_trigger_sec = json_integer_value(val);
+	cfg->enabled = enabled;
+	cfg->max_memory_mb = mem;
+	cfg->duration_sec = dur;
+	cfg->pre_trigger_sec = pre;
+	cfg->post_trigger_sec = post;
 
 	*data = cfg;
 	return 0;

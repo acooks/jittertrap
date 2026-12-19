@@ -19,36 +19,14 @@ Exit code is 0 on success, non-zero on any failure.
 import argparse
 import asyncio
 import json
-import os
 import re
-import signal
-import subprocess
 import sys
 import time
 from contextlib import asynccontextmanager
 
-try:
-    import websockets
-except ImportError:
-    print("Error: websockets module not found. Install with: pip install websockets")
-    sys.exit(2)
+import websockets
 
-
-def sh(cmd, check=False):
-    r = subprocess.run(cmd, shell=True, capture_output=True, text=True)
-    if check and r.returncode != 0:
-        raise RuntimeError(f"{cmd!r} failed: {r.stderr}")
-    return r
-
-
-def ensure_iface(name):
-    sh(f"sudo -n ip link del {name} 2>/dev/null")
-    sh(f"sudo -n ip link add {name} type dummy", check=True)
-    sh(f"sudo -n ip link set {name} up", check=True)
-
-
-def remove_iface(name):
-    sh(f"sudo -n ip link del {name} 2>/dev/null")
+from jtharness import SanitizerError, ensure_iface, remove_iface, server, sh
 
 
 def tc_rate_bps(iface):
@@ -65,44 +43,6 @@ def tc_rate_bps(iface):
     n = int(m.group(1))
     mult = {"": 1, "K": 1000, "M": 1_000_000, "G": 1_000_000_000}[m.group(2)]
     return n * mult // 8  # bit/s -> byte/s
-
-
-@asynccontextmanager
-async def server(port, allowed, binary):
-    log_path = f"/tmp/jts-rate-limit-{os.getpid()}.log"
-    if os.path.exists(log_path):
-        os.unlink(log_path)
-    env = os.environ.copy()
-    env.setdefault("ASAN_OPTIONS", "detect_leaks=1:halt_on_error=0:exitcode=23")
-    proc = subprocess.Popen(
-        [binary, "-p", str(port), "-a", allowed],
-        stdout=open(log_path, "w"),
-        stderr=subprocess.STDOUT,
-        env=env,
-        preexec_fn=os.setpgrp,
-    )
-    try:
-        for _ in range(50):
-            if proc.poll() is not None:
-                with open(log_path) as f:
-                    sys.stderr.write(f.read())
-                raise RuntimeError("server exited during startup")
-            r = sh(f"ss -ltn 'sport = :{port}' 2>/dev/null | grep -q :{port}")
-            if r.returncode == 0:
-                break
-            await asyncio.sleep(0.05)
-        else:
-            raise RuntimeError(f"server not listening on {port} after 2.5s")
-        yield log_path, proc
-    finally:
-        try:
-            os.killpg(proc.pid, signal.SIGTERM)
-            proc.wait(timeout=3)
-        except Exception:
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except Exception:
-                pass
 
 
 class Client:
@@ -264,7 +204,7 @@ async def run_all(args):
     iface = "jt-rate-test"
     ensure_iface(iface)
     try:
-        async with server(args.port, f"lo:{iface}", args.binary) as (log_path, proc):
+        async with server(args.binary, args.port, f"lo:{iface}", "rate-limit") as (log, proc):
             results = []
             try:
                 results.append(await test_set_and_verify_rate(args.port, iface))
@@ -275,31 +215,22 @@ async def run_all(args):
                 for r in results:
                     print(f"  ok: {r}")
                 print("---- last 60 lines of server log ----")
-                with open(log_path) as f:
-                    lines = f.readlines()
-                sys.stdout.write("".join(lines[-60:]))
+                sys.stdout.write(log.tail(60))
                 return 1
             except Exception as e:
                 print(f"ERROR: {e}")
                 return 2
 
-            with open(log_path) as f:
-                log_text = f.read()
-            for marker in ("ERROR: AddressSanitizer", "==ERROR==", "SUMMARY: AddressSanitizer"):
-                if marker in log_text:
-                    print(f"FAIL: server log contains {marker!r}")
-                    for r in results:
-                        print(f"  ok: {r}")
-                    idx = log_text.find(marker)
-                    print(log_text[max(0, idx - 200):idx + 2000])
-                    return 1
-
-            for r in results:
-                print(f"ok: {r}")
-            print("All rate-limit integration tests passed.")
-            return 0
+    except SanitizerError as e:
+        print("FAIL: sanitizer report in server log\n" + str(e))
+        return 1
     finally:
         remove_iface(iface)
+
+    for r in results:
+        print(f"ok: {r}")
+    print("All rate-limit integration tests passed.")
+    return 0
 
 
 def main():

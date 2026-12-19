@@ -170,6 +170,11 @@ int pcap_buf_init(struct pcap_buf_config *config)
 	uint64_t available;
 	uint32_t max_mem;
 
+	/* duration_sec is a divisor; the trigger window must fit in it */
+	if (config && (config->duration_sec == 0 ||
+	               config->pre_trigger_sec > config->duration_sec))
+		return -1;
+
 	if (buf.initialized) {
 		/* Already initialized - destroy first */
 		pcap_buf_destroy();
@@ -773,7 +778,8 @@ int pcap_buf_write_file(struct pcap_buf_trigger_result *result)
  */
 int pcap_buf_set_config(struct pcap_buf_config *config)
 {
-	if (!buf.initialized || !config)
+	if (!buf.initialized || !config || config->duration_sec == 0 ||
+	    config->pre_trigger_sec > config->duration_sec)
 		return -1;
 
 	pthread_mutex_lock(&buf.mutex);

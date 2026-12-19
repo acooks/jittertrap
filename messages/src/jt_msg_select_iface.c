@@ -1,5 +1,4 @@
 #include <string.h>
-#include <assert.h>
 #include <jansson.h>
 
 #include "jt_message_types.h"
@@ -34,7 +33,8 @@ int jt_select_iface_unpacker(json_t *root, void **data)
 	char(*iface)[MAX_IFACE_LEN];
 
 	params = json_object_get(root, "p");
-	assert(params);
+	if (!json_is_object(params))
+		return -1;
 
 	iface_token = json_object_get(params, "iface");
 	if (!iface_token || (JSON_STRING != json_typeof(iface_token)))
@@ -43,6 +43,8 @@ int jt_select_iface_unpacker(json_t *root, void **data)
 	}
 
 	iface = malloc(MAX_IFACE_LEN);
+	if (!iface)
+		return -1;
 	snprintf(*iface, MAX_IFACE_LEN, "%s", json_string_value(iface_token));
 
 	*data = iface;
