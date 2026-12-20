@@ -13,6 +13,7 @@
 #include <pthread.h>
 #include <poll.h>
 #include <errno.h>
+#include <unistd.h>
 
 #include "utlist.h"
 
@@ -1986,15 +1987,6 @@ static int free_pcap(struct pcap_info *pi)
 	return 0;
 }
 
-static void set_affinity(struct tt_thread_info *ti)
-{
-	int s, j;
-	cpu_set_t cpuset;
-	pthread_t thread;
-	thread = pthread_self();
-
-	/* Set affinity mask for toptalk thread */
-	CPU_ZERO(&cpuset);
 #ifndef RT_CPU_TOPTALK
 #ifdef RT_CPU
 #define RT_CPU_TOPTALK RT_CPU
@@ -2002,46 +1994,49 @@ static void set_affinity(struct tt_thread_info *ti)
 #define RT_CPU_TOPTALK 0
 #endif
 #endif
-	CPU_SET(RT_CPU_TOPTALK, &cpuset);
-	s = pthread_setaffinity_np(thread, sizeof(cpu_set_t), &cpuset);
-	if (s != 0) {
-		handle_error_en(s, "pthread_setaffinity_np");
-	}
 
-	/* Check the actual affinity mask assigned to the thread */
-	s = pthread_getaffinity_np(thread, sizeof(cpu_set_t), &cpuset);
-	if (s != 0) {
-		handle_error_en(s, "pthread_getaffinity_np");
-	}
-
-	printf("RT thread [%s] priority [%d] CPU affinity: ",
-	       ti->thread_name,
-	       ti->thread_prio);
-	for (j = 0; j < CPU_SETSIZE; j++) {
-		if (CPU_ISSET(j, &cpuset)) {
-			printf(" CPU%d", j);
-		}
-	}
-	printf("\n");
-}
-
+/*
+ * SCHED_FIFO, on a CPU of its own. Not with a single CPU, or where it can't
+ * have its own: there it would starve everything else on that CPU.
+ */
 static int init_realtime(struct tt_thread_info *ti)
 {
-	struct sched_param schedparm;
-	int ret;
+	struct sched_param schedparm = { .sched_priority = ti->thread_prio };
+	cpu_set_t all, cpuset;
+	int s;
 
-	memset(&schedparm, 0, sizeof(schedparm));
-	schedparm.sched_priority = ti->thread_prio;
-	ret = sched_setscheduler(0, SCHED_FIFO, &schedparm);
-	if (ret != 0) {
+	/* The process's CPUs (the main thread's), not this thread's, which
+	 * another thread's pinning may have narrowed */
+	if (sched_getaffinity(getpid(), sizeof(all), &all) ||
+	    CPU_COUNT(&all) < 2 || !CPU_ISSET(RT_CPU_TOPTALK, &all)) {
+		fprintf(stderr, "[%s] no CPU %d of its own: running without "
+		        "real-time scheduling\n", ti->thread_name,
+		        RT_CPU_TOPTALK);
+		return 0;
+	}
+	CPU_ZERO(&cpuset);
+	CPU_SET(RT_CPU_TOPTALK, &cpuset);
+	s = pthread_setaffinity_np(pthread_self(), sizeof(cpuset), &cpuset);
+	if (s != 0) {
+		fprintf(stderr, "[%s] can't run on CPU %d only: %s. Running "
+		        "without real-time scheduling.\n", ti->thread_name,
+		        RT_CPU_TOPTALK, strerror(s));
+		return 0;
+	}
+	/* Not sched_setscheduler, which musl doesn't implement */
+	s = pthread_setschedparam(pthread_self(), SCHED_FIFO, &schedparm);
+	if (s != 0) {
+		/* Then not tied to that CPU either */
+		pthread_setaffinity_np(pthread_self(), sizeof(all), &all);
 		fprintf(stderr,
 		        "[%s] Failed to set SCHED_FIFO priority %d: %s. "
 		        "Running without real-time scheduling. "
 		        "Grant CAP_SYS_NICE for RT priority.\n",
-		        ti->thread_name, ti->thread_prio,
-		        strerror(errno));
+		        ti->thread_name, ti->thread_prio, strerror(s));
+		return 0;
 	}
-	set_affinity(ti);
+	printf("RT thread [%s] priority [%d] CPU affinity: CPU%d\n",
+	       ti->thread_name, ti->thread_prio, RT_CPU_TOPTALK);
 	return 0;
 }
 

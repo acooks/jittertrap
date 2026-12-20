@@ -4,10 +4,8 @@
 #include <signal.h>
 #include <sys/time.h>
 #include <stdio.h>
-#include <sched.h>
 #include <string.h>
 #include <unistd.h>
-#include <errno.h>
 #include <stdlib.h>
 #include <assert.h>
 #include <stdint.h>   /* for types like uint64_t */
@@ -24,6 +22,7 @@
 
 #include "mq_msg_stats.h"
 #include "slist.h"
+#include "realtime.h"
 
 static pthread_mutex_t unsent_frame_count_mutex = PTHREAD_MUTEX_INITIALIZER;
 
@@ -334,72 +333,10 @@ int compute_thread_init(void)
 	return 0;
 }
 
-#define handle_error_en(en, msg)                                               \
-	do {                                                                   \
-		errno = en;                                                    \
-		perror(msg);                                                   \
-		exit(EXIT_FAILURE);                                            \
-	} while (0)
-
-static void set_affinity(void)
-{
-	int s, j;
-	cpu_set_t cpuset;
-	pthread_t thread;
-	thread = pthread_self();
-	/* Set affinity mask to include CPUs 1 only */
-	CPU_ZERO(&cpuset);
-	CPU_SET(RT_CPU, &cpuset);
-	s = pthread_setaffinity_np(thread, sizeof(cpu_set_t), &cpuset);
-	if (s != 0) {
-		handle_error_en(s, "pthread_setaffinity_np");
-	}
-
-	/* Check the actual affinity mask assigned to the thread */
-	s = pthread_getaffinity_np(thread, sizeof(cpu_set_t), &cpuset);
-	if (s != 0) {
-		handle_error_en(s, "pthread_getaffinity_np");
-	}
-
-	char buff[64] = {0};
-	char *offset = buff;
-	int blen = sizeof(buff);
-	for (j = 0; j < CPU_SETSIZE; j++) {
-		if (CPU_ISSET(j, &cpuset)) {
-			snprintf(offset, blen, "CPU%d ", j);
-			blen -= strlen(offset);
-			offset += strlen(offset);
-		}
-	}
-
-	syslog(LOG_DEBUG, "[RT thread %s] priority [%d] CPU affinity: %s",
-		thread_info.thread_name, thread_info.thread_prio, buff);
-}
-
-static int init_realtime(void)
-{
-	struct sched_param schedparm;
-	int ret;
-
-	memset(&schedparm, 0, sizeof(schedparm));
-	schedparm.sched_priority = thread_info.thread_prio;
-	ret = sched_setscheduler(0, SCHED_FIFO, &schedparm);
-	if (ret != 0) {
-		syslog(LOG_WARNING,
-		       "[%s] Failed to set SCHED_FIFO priority %d: %s. "
-		       "Running without real-time scheduling. "
-		       "Grant CAP_SYS_NICE for RT priority.",
-		       thread_info.thread_name, thread_info.thread_prio,
-		       strerror(errno));
-	}
-	set_affinity();
-	return 0;
-}
-
 static void *run(void *data)
 {
 	(void)data; /* unused parameter. silence warning. */
-	init_realtime();
+	thread_init_realtime(thread_info.thread_name, thread_info.thread_prio, RT_CPU);
 	struct timespec deadline;
 
 	clock_gettime(CLOCK_MONOTONIC, &deadline);

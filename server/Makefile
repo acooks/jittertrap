@@ -82,6 +82,7 @@ SOURCES = \
  sampling_thread.c \
  compute_thread.c \
  tt_thread.c \
+ realtime.c \
  sample_buf.c \
  netem.c \
  slist.c \
@@ -111,6 +112,7 @@ HEADERS = \
  sampling_thread.h \
  compute_thread.h \
  tt_thread.h \
+ realtime.h \
  sample_buf.h \
  slist.h \
  pcap_buffer.h \
@@ -133,6 +135,7 @@ OBJECTS += jt_server_message_handler.o
 OBJECTS += timeywimey.o
 OBJECTS += sampling_thread.o
 OBJECTS += tt_thread.o
+OBJECTS += realtime.o
 OBJECTS += sample_buf.o
 OBJECTS += netem.o
 OBJECTS += slist.o
