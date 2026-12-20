@@ -1,10 +1,7 @@
 #include <net/ethernet.h>
 #include <netinet/ip.h>
 #include <arpa/inet.h>
-#include <sched.h>
-#include <errno.h>
 #include <pthread.h>
-#include <syslog.h>
 #include <stdatomic.h>
 #include <string.h>
 
@@ -20,6 +17,7 @@
 
 #include "tt_thread.h"
 #include "pcap_buffer.h"
+#include "realtime.h"
 #ifdef ENABLE_WEBRTC_PLAYBACK
 #include "webrtc_bridge.h"
 #endif
@@ -453,60 +451,6 @@ static uint32_t calc_intervals(uint32_t intervals[INTERVAL_COUNT])
 	return 1E3 * tt_intervals[0].tv_usec + 1E9 * tt_intervals[0].tv_sec;
 }
 
-static void set_affinity(void)
-{
-	int s, j;
-	cpu_set_t cpuset;
-	pthread_t thread;
-	thread = pthread_self();
-	CPU_ZERO(&cpuset);
-	CPU_SET(RT_CPU_TOPTALK, &cpuset);
-	s = pthread_setaffinity_np(thread, sizeof(cpu_set_t), &cpuset);
-	if (s != 0) {
-		handle_error_en(s, "pthread_setaffinity_np");
-	}
-
-	/* Check the actual affinity mask assigned to the thread */
-	s = pthread_getaffinity_np(thread, sizeof(cpu_set_t), &cpuset);
-	if (s != 0) {
-		handle_error_en(s, "pthread_getaffinity_np");
-	}
-
-	char buff[64] = {0};
-	char *offset = buff;
-	int blen = sizeof(buff);
-	for (j = 0; j < CPU_SETSIZE; j++) {
-		if (CPU_ISSET(j, &cpuset)) {
-			snprintf(offset, blen, "CPU%d ", j);
-			blen -= strlen(offset);
-			offset += strlen(offset);
-		}
-	}
-
-	syslog(LOG_DEBUG, "[RT thread %s] priority [%d] CPU affinity: %s",
-		iti.thread_name, iti.thread_prio, buff);
-}
-
-static int init_realtime(void)
-{
-	struct sched_param schedparm;
-	int ret;
-
-	memset(&schedparm, 0, sizeof(schedparm));
-	schedparm.sched_priority = iti.thread_prio;
-	ret = sched_setscheduler(0, SCHED_FIFO, &schedparm);
-	if (ret != 0) {
-		syslog(LOG_WARNING,
-		       "[%s] Failed to set SCHED_FIFO priority %d: %s. "
-		       "Running without real-time scheduling. "
-		       "Grant CAP_SYS_NICE for RT priority.",
-		       iti.thread_name, iti.thread_prio,
-		       strerror(errno));
-	}
-	set_affinity();
-	return 0;
-}
-
 static void *intervals_run(void *data)
 {
 	(void)data; /* unused */
@@ -517,7 +461,7 @@ static void *intervals_run(void *data)
 	uint32_t imuls[INTERVAL_COUNT];
 	uint32_t sleep_time_ns = calc_intervals(imuls);
 
-	init_realtime();
+	thread_init_realtime(iti.thread_name, iti.thread_prio, RT_CPU_TOPTALK);
 
 	clock_gettime(CLOCK_MONOTONIC, &deadline);
 

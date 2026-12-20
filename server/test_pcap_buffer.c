@@ -1992,6 +1992,78 @@ int test_write_error(void)
 	return 0;
 }
 
+/*
+ * Directories a jt-server that died left in $TMPDIR are removed when the
+ * next one makes its own; a running one's, other users' and anything that
+ * isn't one are left alone.
+ */
+int test_stale_directories(void)
+{
+	char base[] = "/tmp/jt-test-base-XXXXXX";
+	char victim[] = "/tmp/jt-test-victim-XXXXXX";
+	char p[PATH_MAX], cmd[PATH_MAX + 16];
+	const char *keep[] = { "jittertrap-locked", "jittertrap-public",
+	                       "other-dir-000000", "jittertrap-linkdd",
+	                       "jittertrap-notour/notes.txt" };
+	struct stat st;
+	int held;
+
+	printf("test_stale_directories... ");
+
+	pcap_buf_remove_directory();
+	assert(mkdtemp(base) && mkdtemp(victim));
+	assert(setenv("TMPDIR", base, 1) == 0);
+
+	/* Dead: with a capture in it */
+	snprintf(p, sizeof(p), "%s/jittertrap-dead00", base);
+	assert(mkdir(p, 0700) == 0);
+	snprintf(p, sizeof(p), "%s/jittertrap-dead00/capture_1-1.pcap", base);
+	assert(close(open(p, O_CREAT | O_WRONLY, 0600)) == 0);
+	/* Running: locked as make_dir locks it */
+	snprintf(p, sizeof(p), "%s/%s", base, keep[0]);
+	assert(mkdir(p, 0700) == 0);
+	held = open(p, O_RDONLY | O_DIRECTORY);
+	assert(held >= 0 && flock(held, LOCK_SH) == 0);
+	/* Not private, so not ours (chmod: the umask may be 077) */
+	snprintf(p, sizeof(p), "%s/%s", base, keep[1]);
+	assert(mkdir(p, 0755) == 0 && chmod(p, 0755) == 0);
+	/* Not a capture directory */
+	snprintf(p, sizeof(p), "%s/%s", base, keep[2]);
+	assert(mkdir(p, 0700) == 0);
+	/* Someone else's, with the same kind of name: only captures go */
+	snprintf(p, sizeof(p), "%s/jittertrap-notour", base);
+	assert(mkdir(p, 0700) == 0);
+	snprintf(p, sizeof(p), "%s/jittertrap-notour/notes.txt", base);
+	assert(close(open(p, O_CREAT | O_WRONLY, 0600)) == 0);
+	/* A link to someone else's directory */
+	snprintf(p, sizeof(p), "%s/%s", base, keep[3]);
+	assert(symlink(victim, p) == 0);
+	snprintf(p, sizeof(p), "%s/keep", victim);
+	assert(close(open(p, O_CREAT | O_WRONLY, 0600)) == 0);
+
+	assert(pcap_buf_ensure_directory() == 0);
+	assert(strncmp(pcap_buf_dir(), base, strlen(base)) == 0);
+	snprintf(p, sizeof(p), "%s/jittertrap-dead00", base);
+	assert(lstat(p, &st) == -1 && errno == ENOENT);
+	for (size_t i = 0; i < sizeof(keep) / sizeof(keep[0]); i++) {
+		snprintf(p, sizeof(p), "%s/%s", base, keep[i]);
+		assert(lstat(p, &st) == 0);
+	}
+	snprintf(p, sizeof(p), "%s/keep", victim);
+	assert(stat(p, &st) == 0);
+
+	pcap_buf_remove_directory();
+	close(held);
+	assert(unsetenv("TMPDIR") == 0);
+	snprintf(cmd, sizeof(cmd), "rm -rf '%s'", base);
+	assert(system(cmd) == 0);
+	snprintf(cmd, sizeof(cmd), "rm -rf '%s'", victim);
+	assert(system(cmd) == 0);
+	assert(pcap_buf_ensure_directory() == 0);
+	printf("OK\n");
+	return 0;
+}
+
 int main(void)
 {
 	printf("=== pcap_buffer comprehensive tests ===\n\n");
@@ -2049,6 +2121,7 @@ int main(void)
 
 	/* Directory and path handling */
 	assert(0 == test_ensure_directory());
+	assert(0 == test_stale_directories());
 
 	/* Pre-trigger window and edge cases */
 	assert(0 == test_pre_trigger_window());
