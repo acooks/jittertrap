@@ -4,10 +4,6 @@
 'require uci';
 
 return view.extend({
-	load: function() {
-		return uci.load('jittertrap');
-	},
-
 	render: function() {
 		var m, s, o;
 
@@ -19,12 +15,15 @@ return view.extend({
 		s = m.section(form.NamedSection, 'main', 'jittertrap', _('Settings'));
 
 		o = s.option(form.Flag, 'enabled', _('Enabled'),
-			_('Start the JitterTrap daemon at boot.'));
-		o.default = '1';
+			_('Run the JitterTrap server. It has no authentication: ' +
+			  'anyone who can reach its port can watch traffic statistics ' +
+			  'and impair interfaces.'));
+		o.default = '0';
 		o.rmempty = false;
 
 		o = s.option(form.Value, 'port', _('Web UI port'));
-		o.datatype = 'port';
+		// Not below 1024: jt-server runs without CAP_NET_BIND_SERVICE
+		o.datatype = 'range(1024,65535)';
 		o.placeholder = '8080';
 
 		o = s.option(form.Value, 'allowed_ifaces', _('Allowed interfaces'),

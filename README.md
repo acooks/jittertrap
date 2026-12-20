@@ -77,7 +77,16 @@ To switch, disable the one you have first, or either may start at the next boot:
 
 See [deploy/README.md](deploy/README.md) for the capabilities each service needs.
 
-Packages for OpenWRT are not available yet; **help with those would be appreciated**.
+OpenWrt 25.12, for x86_64, aarch64_generic, mips_24kc and arm_cortex-a7_neon-vfpv4 (find your router's in `/etc/openwrt_release`, `DISTRIB_ARCH`). Copy the package to the router and install it, with the LuCI app (one file for every architecture) if you want a settings page; as with Alpine, `--allow-untrusted`:
+
+    apk add --allow-untrusted ./jittertrap-0.09-r1_openwrt25.12_mips_24kc.apk
+    apk add --allow-untrusted ./luci-app-jittertrap-0.09-r1_openwrt25.12.apk   # optional
+
+The service is off after installing: it has no authentication, and with the default firewall anyone on the LAN can reach it. Enable it under Services → JitterTrap in LuCI, or:
+
+    uci set jittertrap.main.enabled=1 && uci commit jittertrap && service jittertrap start
+
+It listens on port 8080, runs in a procd jail as its own user, and pulls in `kmod-netem` for impairments. To build the packages yourself, see [contrib/openwrt](contrib/openwrt).
 
 ## Building JitterTrap
 ### Dependencies
