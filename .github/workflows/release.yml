@@ -3,9 +3,10 @@ name: Release packages
 # Builds a .deb for each supported Debian and Ubuntu release, an RPM for each
 # supported Fedora and EL release, an .apk for each supported Alpine release,
 # and OpenWrt .apks for the router CPUs it supports. A pushed v* tag also
-# creates a draft GitHub release with the packages attached; publish it by
-# hand after reading the notes. Pull requests that touch the packaging build
-# the packages without releasing them.
+# creates a draft GitHub release with the packages attached and the version's
+# section of CHANGELOG.md as its notes; publish it by hand after reading them.
+# Pull requests that touch the packaging build the packages without releasing
+# them.
 
 on:
   push:
@@ -17,6 +18,7 @@ on:
     paths:
     - .github/workflows/release.yml
     - .gitmodules
+    - CHANGELOG.md
     - contrib/openwrt/**
     - debian/**
     - deploy/**
@@ -26,6 +28,7 @@ on:
     - scripts/build-deb.sh
     - scripts/build-openwrt.sh
     - scripts/build-rpm.sh
+    - scripts/release-notes.sh
     - scripts/smoke-test.sh
     - VERSION
     - make.config
@@ -59,6 +62,10 @@ jobs:
         apkbuild=$(sed -n 's/^pkgver=//p' packaging/alpine/APKBUILD)
         if [ "$apkbuild" != "$version" ]; then
           echo "::error::packaging/alpine/APKBUILD is at $apkbuild but VERSION is $version"
+          exit 1
+        fi
+        if ! scripts/release-notes.sh "$version" >/dev/null; then
+          echo "::error::CHANGELOG.md has no section for $version"
           exit 1
         fi
         if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
@@ -199,20 +206,26 @@ jobs:
     permissions:
       contents: write
     steps:
+    - uses: actions/checkout@v4
+
     # Every artifact of this workflow is a package.
     - uses: actions/download-artifact@v4
       with:
         merge-multiple: true
         path: dist
 
-    - name: Create the draft, or refresh its packages on a re-run
+    # The notes are the release's section of CHANGELOG.md
+    - name: Create the draft, or refresh its packages and notes on a re-run
       env:
         GH_TOKEN: ${{ github.token }}
         GH_REPO: ${{ github.repository }}
       run: |
+        scripts/release-notes.sh "${GITHUB_REF_NAME#v}" > "$RUNNER_TEMP/notes.md"
         if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
           gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+          gh release edit "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/notes.md"
         else
           gh release create "$GITHUB_REF_NAME" dist/* --draft --verify-tag \
-            --title "JitterTrap ${GITHUB_REF_NAME#v}" --generate-notes
+            --title "JitterTrap ${GITHUB_REF_NAME#v}" \
+            --notes-file "$RUNNER_TEMP/notes.md"
         fi
