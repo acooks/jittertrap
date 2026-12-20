@@ -187,6 +187,10 @@ const char *pcap_buf_serve_dir(void)
 	return pcap_fd_dir;
 }
 
+/* Capture directories are made from this, by mkdtemp */
+#define DIR_PREFIX "jittertrap-"
+#define DIR_TEMPLATE DIR_PREFIX "XXXXXX"
+
 /* Ours, closed to everyone else, and not deleted (by a /tmp cleaner) */
 static int dir_is_private(int fd)
 {
@@ -196,12 +200,81 @@ static int dir_is_private(int fd)
 	       st.st_uid == geteuid() && !(st.st_mode & 077) && st.st_nlink;
 }
 
+/* Captures are named CAPTURE_PREFIX <time>-<number> CAPTURE_SUFFIX */
+#define CAPTURE_PREFIX "capture_"
+#define CAPTURE_SUFFIX ".pcap"
+
+static int is_capture_name(const char *name)
+{
+	size_t n = strlen(name), p = strlen(CAPTURE_PREFIX),
+	       sfx = strlen(CAPTURE_SUFFIX);
+
+	return n > p + sfx && !strncmp(name, CAPTURE_PREFIX, p) &&
+	       !strcmp(name + n - sfx, CAPTURE_SUFFIX);
+}
+
+/* Empty the directory open as fd, of captures only if captures_only; -1 if
+ * any of what it was to remove is left */
+static int empty_dir(int fd, int captures_only)
+{
+	struct dirent *e;
+	int rfd = openat(fd, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	DIR *d = rfd >= 0 ? fdopendir(rfd) : NULL;
+	int err = 0;
+
+	if (!d) {
+		if (rfd >= 0)
+			close(rfd);
+		return -1;
+	}
+	while ((e = readdir(d)))
+		if (strcmp(e->d_name, ".") && strcmp(e->d_name, "..") &&
+		    (!captures_only || is_capture_name(e->d_name)) &&
+		    unlinkat(fd, e->d_name, 0) &&
+		    unlinkat(fd, e->d_name, AT_REMOVEDIR))
+			err = -1;
+	closedir(d);
+	return err;
+}
+
+/*
+ * Remove the captures in the capture directories in base that a jt-server
+ * which died without cleaning up left behind: ours, private, and no longer
+ * locked by a running one; and the directories, if that empties them. On a
+ * router the captures would otherwise sit in RAM.
+ */
+static void remove_stale_dirs(const char *base)
+{
+	struct dirent *e;
+	DIR *d = opendir(base);
+
+	if (!d)
+		return;
+	while ((e = readdir(d))) {
+		int fd;
+
+		if (strncmp(e->d_name, DIR_PREFIX, strlen(DIR_PREFIX)) ||
+		    strlen(e->d_name) != strlen(DIR_TEMPLATE))
+			continue;
+		fd = openat(dirfd(d), e->d_name,
+		            O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+		if (fd < 0)
+			continue;
+		if (dir_is_private(fd) && flock(fd, LOCK_EX | LOCK_NB) == 0 &&
+		    empty_dir(fd, 1) == 0)
+			unlinkat(dirfd(d), e->d_name, AT_REMOVEDIR);
+		close(fd);
+	}
+	closedir(d);
+}
+
 /*
  * Make a directory with mkdtemp (mode 0700, unpredictable name) in $TMPDIR
  * or /tmp: private to the service under systemd's PrivateTmp=, shared
  * otherwise. Return it open and holding a shared lock, which keeps
  * systemd-tmpfiles from aging it (it locks what it scans only briefly, so
- * the blocking lock waits only briefly).
+ * the blocking lock waits only briefly) and remove_stale_dirs from
+ * removing it.
  */
 static int make_dir(char path[PATH_MAX])
 {
@@ -210,16 +283,23 @@ static int make_dir(char path[PATH_MAX])
 
 	if (!base || base[0] != '/')
 		base = "/tmp";
-	if (snprintf(path, PATH_MAX, "%s/jittertrap-XXXXXX", base) >=
-	        PATH_MAX ||
-	    !mkdtemp(path))
-		return -1;
-	fd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-	if (fd >= 0 && dir_is_private(fd) && flock(fd, LOCK_SH) == 0)
-		return fd;
-	if (fd >= 0)
-		close(fd);
-	rmdir(path);
+	remove_stale_dirs(base);
+	/* Checked again once locked: until then, another jt-server starting
+	 * up may take it for a dead one's and remove it. Checked before, so
+	 * as not to wait on the lock of something someone else put there. */
+	for (int tries = 0; tries < 3; tries++) {
+		if (snprintf(path, PATH_MAX, "%s/" DIR_TEMPLATE, base) >=
+		        PATH_MAX ||
+		    !mkdtemp(path))
+			return -1;
+		fd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+		if (fd >= 0 && dir_is_private(fd) && flock(fd, LOCK_SH) == 0 &&
+		    dir_is_private(fd))
+			return fd;
+		if (fd >= 0)
+			close(fd);
+		rmdir(path);
+	}
 	return -1;
 }
 
@@ -231,23 +311,8 @@ static int make_dir(char path[PATH_MAX])
 static void remove_dir(void)
 {
 	struct stat ours, there;
-	struct dirent *e;
-	int rfd = openat(pcap_dir_fd, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-	DIR *d = rfd >= 0 ? fdopendir(rfd) : NULL;
-	int err = 0;
+	int err = empty_dir(pcap_dir_fd, 0);
 
-	if (!d) {
-		if (rfd >= 0)
-			close(rfd);
-		err = -1;
-	} else {
-		while ((e = readdir(d)))
-			if (strcmp(e->d_name, ".") && strcmp(e->d_name, "..") &&
-			    unlinkat(pcap_dir_fd, e->d_name, 0) &&
-			    unlinkat(pcap_dir_fd, e->d_name, AT_REMOVEDIR))
-				err = -1;
-		closedir(d);
-	}
 	if (fstat(pcap_dir_fd, &ours) == 0 && lstat(pcap_dir, &there) == 0 &&
 	    ours.st_dev == there.st_dev && ours.st_ino == there.st_ino &&
 	    rmdir(pcap_dir))
@@ -819,7 +884,7 @@ int pcap_buf_write_file(struct pcap_buf_trigger_result *result)
 	 * clock went back. Created here, never an existing file or link, then
 	 * opened for libpcap through the directory's fd. The client is sent
 	 * the path's basename to download. */
-	snprintf(name, sizeof(name), "capture_%ld-%u.pcap",
+	snprintf(name, sizeof(name), CAPTURE_PREFIX "%ld-%u" CAPTURE_SUFFIX,
 	         (long)buf.trigger_time.tv_sec, ++capture_seq);
 	if (snprintf(result->filepath, sizeof(result->filepath), "%s/%s",
 	             pcap_dir, name) >= (int)sizeof(result->filepath))
