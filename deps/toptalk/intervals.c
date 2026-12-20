@@ -495,7 +495,6 @@ typedef int (*pcap_decoder)(const struct pcap_pkthdr *h,
 /* userdata for callback used in pcap_dispatch */
 struct pcap_handler_user {
 	pcap_decoder decoder; /* callback / function pointer */
-	int datalink_type;    /* DLT_EN10MB or DLT_LINUX_SLL */
 	struct {
 		int err;
 		char errstr[DECODE_ERRBUF_SIZE];
@@ -909,7 +908,8 @@ static void delete_pkt_from_ref_table_compact(const struct flow *flow, int64_t b
 	assert(fte->f.bytes >= 0);
 	assert(fte->f.packets >= 0);
 
-	if (0 == fte->f.bytes) {
+	/* Its last packet (which may have had no bytes) */
+	if (0 == fte->f.packets) {
 		HASH_DELETE(r_hh, flow_ref_table, fte);
 		flow_pool_free(&ref_flow_pool, fte);
 	}
@@ -1007,15 +1007,6 @@ static void add_flow_to_ref_table(struct flow_pkt *pkt)
 		delete_pkt_ring(&PKT_RING_ENTRY(pkt_ring.tail));
 	}
 
-	/* Store compact entry in ring buffer for sliding window byte counts.
-	 * Only stores flow key, bytes, and timestamp - not the full flow_pkt. */
-	PKT_RING_ENTRY(pkt_ring.head) = (struct pkt_ring_entry){
-		.flow = pkt->flow_rec.flow,
-		.bytes = pkt->flow_rec.bytes,
-		.timestamp = pkt->timestamp
-	};
-	pkt_ring.head++;
-
 	/* Update the flow accounting table */
 	/* id already in the hash? */
 	HASH_FIND(r_hh, flow_ref_table, &(pkt->flow_rec.flow),
@@ -1023,7 +1014,7 @@ static void add_flow_to_ref_table(struct flow_pkt *pkt)
 	if (!fte) {
 		fte = flow_pool_alloc(&ref_flow_pool);
 		if (!fte)
-			return;  /* Drop packet on allocation failure */
+			return;  /* Out of memory: drop it, before it's in the ring */
 		/* flow_pool_alloc already zeros the struct */
 		memcpy(&(fte->f), &(pkt->flow_rec), sizeof(struct flow_record));
 		/* Initialize interval deltas - window_min to UINT32_MAX */
@@ -1036,6 +1027,16 @@ static void add_flow_to_ref_table(struct flow_pkt *pkt)
 		fte->f.bytes += pkt->flow_rec.bytes;
 		fte->f.packets += pkt->flow_rec.packets;
 	}
+
+	/* Store compact entry in ring buffer for sliding window byte counts.
+	 * Only stores flow key, bytes, and timestamp - not the full flow_pkt.
+	 * Expiring it subtracts it from fte, so only once fte has it. */
+	PKT_RING_ENTRY(pkt_ring.head) = (struct pkt_ring_entry){
+		.flow = pkt->flow_rec.flow,
+		.bytes = pkt->flow_rec.bytes,
+		.timestamp = pkt->timestamp
+	};
+	pkt_ring.head++;
 
 	/* Accumulate interval deltas for deferred commit.
 	 * This replaces INTERVAL_COUNT hash lookups with simple array updates. */
@@ -1404,6 +1405,23 @@ static void update_stats_tables(struct flow_pkt *pkt)
  * Benchmark hooks: expose internals for performance testing.
  */
 
+/* What handle_packet keeps per flow beyond the stats tables */
+static void trackers_init(void)
+{
+	tcp_rtt_init();
+	tcp_window_init();
+	video_metrics_init();
+	rtsp_tap_init(&g_rtsp_tap);
+}
+
+static void trackers_cleanup(void)
+{
+	tcp_rtt_cleanup();
+	tcp_window_cleanup();
+	video_metrics_cleanup();
+	rtsp_tap_cleanup(&g_rtsp_tap, UINT64_MAX, 0);
+}
+
 /* Initialize just the data structures needed for benchmarking (no pcap) */
 int tt_bench_init(void)
 {
@@ -1439,6 +1457,7 @@ int tt_bench_init(void)
 	totals.bytes = 0;
 	totals.packets = 0;
 
+	trackers_init();
 	return 0;
 }
 
@@ -1461,6 +1480,7 @@ void tt_bench_cleanup(void)
 	ring_buffer_free();
 	flow_pool_cleanup(&ref_flow_pool);
 	flow_pool_cleanup(&interval_flow_pool);
+	trackers_cleanup();
 }
 
 /* Process a packet through the stats update path */
@@ -1570,176 +1590,24 @@ void tt_update_ref_window_size(struct tt_thread_info *ti, struct timeval t)
 	pthread_mutex_unlock(&ti->t5_mutex);
 }
 
-/* Find UDP payload in packet for video stream detection.
- * Returns pointer to UDP payload or NULL if not found.
- * Also sets payload_len to the UDP payload length.
- */
-static const uint8_t *find_udp_payload(const struct pcap_pkthdr *h,
-                                       const uint8_t *wirebits,
-                                       int datalink_type,
-                                       size_t *payload_len)
+/* The UDP payload of a decoded UDP packet (from the header decode found),
+ * to the end of the datagram or capture, whichever is first. */
+static const uint8_t *get_udp_payload(const struct pcap_pkthdr *h,
+                                      const uint8_t *wirebits,
+                                      const struct flow_pkt *pkt,
+                                      size_t *payload_len)
 {
-	const uint8_t *ptr = wirebits;
-	const uint8_t *end_of_packet = wirebits + h->caplen;
-	uint16_t ethertype;
+	const uint8_t *udp = wirebits + pkt->l4_offset;
+	const uint8_t *payload = udp + sizeof(struct hdr_udp);
+	size_t captured = h->caplen - (payload - wirebits);
+	uint16_t udp_len = ntohs(((const struct hdr_udp *)udp)->ip_len);
 
 	*payload_len = 0;
-
-	/* Skip link layer header based on datalink type */
-	if (datalink_type == DLT_EN10MB) {
-		const struct hdr_ethernet *eth = (const struct hdr_ethernet *)ptr;
-		ethertype = ntohs(eth->type);
-
-		if (ethertype == VLAN_TPID) {
-			ptr += HDR_LEN_ETHER_VLAN;
-			ethertype = ntohs(eth->tagged_type);
-		} else {
-			ptr += HDR_LEN_ETHER;
-		}
-	} else if (datalink_type == DLT_LINUX_SLL) {
-		const struct sll_header *sll = (const struct sll_header *)ptr;
-		ethertype = ntohs(sll->sll_protocol);
-		ptr += SLL_HDR_LEN;
-	} else {
-		return NULL;
-	}
-
-	/* Skip IP header */
-	if (ethertype == ETHERTYPE_IP) {
-		const struct hdr_ipv4 *ip = (const struct hdr_ipv4 *)ptr;
-		if (ip->ip_p != IPPROTO_UDP)
-			return NULL;
-		unsigned int ip_hdr_len = IP_HL(ip) * 4;
-		ptr += ip_hdr_len;
-	} else if (ethertype == ETHERTYPE_IPV6) {
-		const struct hdr_ipv6 *ip6 = (const struct hdr_ipv6 *)ptr;
-		uint8_t next_hdr = ip6->next_hdr;
-		ptr += sizeof(struct hdr_ipv6);
-
-		/* Skip extension headers to find UDP */
-		while (ptr < end_of_packet) {
-			if (next_hdr == IPPROTO_UDP) {
-				break;
-			}
-			if (next_hdr == IPPROTO_HOPOPTS ||
-			    next_hdr == IPPROTO_ROUTING ||
-			    next_hdr == IPPROTO_FRAGMENT ||
-			    next_hdr == IPPROTO_DSTOPTS) {
-				if (ptr + 2 > end_of_packet)
-					return NULL;
-				next_hdr = ptr[0];
-				uint8_t hdr_len = ptr[1];
-				size_t ext_len = (hdr_len + 1) * 8;
-				ptr += ext_len;
-			} else {
-				return NULL;
-			}
-		}
-		if (next_hdr != IPPROTO_UDP)
-			return NULL;
-	} else {
-		return NULL;
-	}
-
-	if (ptr + sizeof(struct hdr_udp) > end_of_packet)
-		return NULL;
-
-	/* Skip UDP header (8 bytes) to get to payload */
-	const struct hdr_udp *udp = (const struct hdr_udp *)ptr;
-	uint16_t udp_len = ntohs(udp->ip_len);
-
-	ptr += sizeof(struct hdr_udp);
-
-	/* Calculate actual payload length */
-	if (udp_len > sizeof(struct hdr_udp)) {
+	if (udp_len > sizeof(struct hdr_udp))
 		*payload_len = udp_len - sizeof(struct hdr_udp);
-		/* Clamp to actual captured data */
-		if (ptr + *payload_len > end_of_packet) {
-			*payload_len = end_of_packet - ptr;
-		}
-	}
-
-	if (*payload_len == 0)
-		return NULL;
-
-	return ptr;
-}
-
-/* Find TCP header in packet for RTT tracking.
- * Returns pointer to TCP header or NULL if not found.
- * Also sets end_of_packet pointer for payload length calculation.
- */
-static const struct hdr_tcp *find_tcp_header(const struct pcap_pkthdr *h,
-                                             const uint8_t *wirebits,
-                                             int datalink_type,
-                                             const uint8_t **end_of_packet)
-{
-	const uint8_t *ptr = wirebits;
-	*end_of_packet = wirebits + h->caplen;
-	uint16_t ethertype;
-
-	/* Skip link layer header based on datalink type */
-	if (datalink_type == DLT_EN10MB) {
-		const struct hdr_ethernet *eth = (const struct hdr_ethernet *)ptr;
-		ethertype = ntohs(eth->type);
-
-		if (ethertype == VLAN_TPID) {
-			ptr += HDR_LEN_ETHER_VLAN;
-			ethertype = ntohs(eth->tagged_type);
-		} else {
-			ptr += HDR_LEN_ETHER;
-		}
-	} else if (datalink_type == DLT_LINUX_SLL) {
-		const struct sll_header *sll = (const struct sll_header *)ptr;
-		ethertype = ntohs(sll->sll_protocol);
-		ptr += SLL_HDR_LEN;
-	} else {
-		return NULL;
-	}
-
-	/* Skip IP header */
-	if (ethertype == ETHERTYPE_IP) {
-		const struct hdr_ipv4 *ip = (const struct hdr_ipv4 *)ptr;
-		if (ip->ip_p != IPPROTO_TCP)
-			return NULL;
-		unsigned int ip_hdr_len = IP_HL(ip) * 4;
-		ptr += ip_hdr_len;
-	} else if (ethertype == ETHERTYPE_IPV6) {
-		const struct hdr_ipv6 *ip6 = (const struct hdr_ipv6 *)ptr;
-		uint8_t next_hdr = ip6->next_hdr;
-		ptr += sizeof(struct hdr_ipv6);
-
-		/* Skip extension headers to find TCP */
-		while (ptr < *end_of_packet) {
-			if (next_hdr == IPPROTO_TCP) {
-				break;  /* Found TCP */
-			}
-			/* Handle known extension headers */
-			if (next_hdr == IPPROTO_HOPOPTS ||
-			    next_hdr == IPPROTO_ROUTING ||
-			    next_hdr == IPPROTO_FRAGMENT ||
-			    next_hdr == IPPROTO_DSTOPTS) {
-				if (ptr + 2 > *end_of_packet)
-					return NULL;
-				next_hdr = ptr[0];
-				uint8_t hdr_len = ptr[1];
-				size_t ext_len = (hdr_len + 1) * 8;
-				ptr += ext_len;
-			} else {
-				/* Not TCP and not a known extension header */
-				return NULL;
-			}
-		}
-		if (next_hdr != IPPROTO_TCP)
-			return NULL;
-	} else {
-		return NULL;
-	}
-
-	if (ptr >= *end_of_packet)
-		return NULL;
-
-	return (const struct hdr_tcp *)ptr;
+	if (*payload_len > captured)
+		*payload_len = captured;
+	return *payload_len ? payload : NULL;
 }
 
 static void handle_packet(uint8_t *user, const struct pcap_pkthdr *pcap_hdr,
@@ -1758,18 +1626,10 @@ static void handle_packet(uint8_t *user, const struct pcap_pkthdr *pcap_hdr,
 		/* Process TCP packets for RTT tracking */
 		if (pkt.flow_rec.flow.proto == IPPROTO_TCP) {
 			const uint8_t *end_of_packet = wirebits + pcap_hdr->caplen;
-			const struct hdr_tcp *tcp_hdr;
-
-			/* Use stored L4 offset if available (avoids re-parsing headers) */
-			if (pkt.has_l4_offset) {
-				tcp_hdr = (const struct hdr_tcp *)(wirebits + pkt.l4_offset);
-			} else {
-				/* Fallback to find_tcp_header for edge cases */
-				tcp_hdr = find_tcp_header(pcap_hdr, wirebits,
-				                          cbdata->datalink_type,
-				                          &end_of_packet);
-			}
-			if (tcp_hdr) {
+			/* Where the decoder found it (it found one: proto is TCP) */
+			const struct hdr_tcp *tcp_hdr =
+			    (const struct hdr_tcp *)(wirebits + pkt.l4_offset);
+			{
 				struct flow_pkt_tcp tcp_pkt = { 0 };
 				if (0 == decode_tcp_extended(tcp_hdr, end_of_packet,
 				                             &tcp_pkt, errstr)) {
@@ -1833,11 +1693,10 @@ static void handle_packet(uint8_t *user, const struct pcap_pkthdr *pcap_hdr,
 		/* Process UDP packets for video stream detection and metrics */
 		if (pkt.flow_rec.flow.proto == IPPROTO_UDP) {
 			size_t udp_payload_len;
-			const uint8_t *udp_payload = find_udp_payload(pcap_hdr,
-			                                              wirebits,
-			                                              cbdata->datalink_type,
-			                                              &udp_payload_len);
-			if (udp_payload && udp_payload_len > 0) {
+			const uint8_t *udp_payload = get_udp_payload(pcap_hdr,
+			                                             wirebits, &pkt,
+			                                             &udp_payload_len);
+			if (udp_payload) {
 				struct flow_video_info video_info;
 				enum video_stream_type vtype =
 				    video_detect(udp_payload, udp_payload_len, &video_info);
@@ -1913,6 +1772,32 @@ static void handle_packet(uint8_t *user, const struct pcap_pkthdr *pcap_hdr,
 	}
 }
 
+/* The decoder for a pcap datalink type: NULL for those we can't decode */
+static pcap_decoder decoder_for_dlt(int dlt)
+{
+	switch (dlt) {
+	case DLT_EN10MB:
+		return decode_ethernet;
+	case DLT_LINUX_SLL:
+		return decode_linux_sll;
+	default:
+		return NULL;
+	}
+}
+
+/* Run one captured packet through the capture thread's path, from the
+ * pcap callback on (for fuzzing; after tt_bench_init). */
+void tt_bench_handle_packet(int datalink, const struct pcap_pkthdr *h,
+                            const uint8_t *bytes)
+{
+	struct pcap_handler_user cbdata = {
+		.decoder = decoder_for_dlt(datalink),
+	};
+
+	if (cbdata.decoder)
+		handle_packet((uint8_t *)&cbdata, h, bytes);
+}
+
 static int init_pcap(char **dev, struct pcap_info *pi)
 {
 	char errbuf[PCAP_ERRBUF_SIZE];
@@ -1948,19 +1833,12 @@ static int init_pcap(char **dev, struct pcap_info *pi)
 	}
 
 	dlt = pcap_datalink(pi->handle);
-	pi->decoder_cbdata.datalink_type = dlt;
-	switch (dlt) {
-	case DLT_EN10MB:
-		pi->decoder_cbdata.decoder = decode_ethernet;
-		break;
-	case DLT_LINUX_SLL:
-		pi->decoder_cbdata.decoder = decode_linux_sll;
-		break;
-	default:
+	pi->decoder_cbdata.decoder = decoder_for_dlt(dlt);
+	if (!pi->decoder_cbdata.decoder) {
 		fprintf(stderr, "Device %s doesn't provide Ethernet headers - "
 		                "not supported\n",
 		        *dev);
-		return 1;
+		goto fail;
 	}
 
 	/* Notify server of interface/datalink change if callback registered */
@@ -1970,15 +1848,19 @@ static int init_pcap(char **dev, struct pcap_info *pi)
 
 	if (pcap_setnonblock(pi->handle, 1, errbuf) != 0) {
 		fprintf(stderr, "Non-blocking mode failed: %s\n", errbuf);
-		return 1;
+		goto fail;
 	}
 
 	pi->selectable_fd = pcap_get_selectable_fd(pi->handle);
 	if (-1 == pi->selectable_fd) {
 		fprintf(stderr, "pcap handle not selectable.\n");
-		return 1;
+		goto fail;
 	}
 	return 0;
+
+fail:
+	pcap_close(pi->handle);
+	return 1;
 }
 
 static int free_pcap(struct pcap_info *pi)
@@ -2060,7 +1942,7 @@ void *tt_intervals_run(void *p)
 
 	assert(ti->priv);
 	assert(ti->priv->pi.handle);
-	assert(ti->priv->pi.selectable_fd);
+	assert(ti->priv->pi.selectable_fd >= 0);
 	assert(ti->priv->pi.decoder_cbdata.decoder);
 
 	cbdata = &ti->priv->pi.decoder_cbdata;
@@ -2117,8 +1999,7 @@ void *tt_intervals_run(void *p)
 		clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &deadline, NULL);
 	}
 
-	/* close the pcap session */
-	pcap_close(ti->priv->pi.handle);
+	/* Never reached: cancelled, then tt_intervals_free closes the capture */
 	return NULL;
 }
 
@@ -2159,11 +2040,7 @@ int tt_intervals_init(struct tt_thread_info *ti)
 		}
 	}
 
-	/* Initialize TCP RTT, window, video metrics, and RTSP tap tracking */
-	tcp_rtt_init();
-	tcp_window_init();
-	video_metrics_init();
-	rtsp_tap_init(&g_rtsp_tap);
+	trackers_init();
 
 	/* Initialize double-buffer: clear both buffers, start writing to [0] */
 	memset(ti->t5_buffers, 0, sizeof(ti->t5_buffers));
@@ -2183,33 +2060,35 @@ int tt_intervals_init(struct tt_thread_info *ti)
 
 cleanup:
 	free(ti->priv);
+	ti->priv = NULL;
 	return 1;
 }
 
-int tt_intervals_free(struct tt_thread_info *ti)
+int tt_intervals_stop(struct tt_thread_info *ti)
 {
 	assert(ti);
-	assert(ti->priv);
 
 	clear_all_tables();
+	trackers_cleanup();
 
-	/* Free ring buffer memory */
-	ring_buffer_free();
-
-	/* Free flow pools */
-	flow_pool_cleanup(&ref_flow_pool);
-	flow_pool_cleanup(&interval_flow_pool);
-
-	/* Cleanup TCP RTT, window, and video metrics tracking */
-	tcp_rtt_cleanup();
-	tcp_window_cleanup();
-	video_metrics_cleanup();
-
-	free_pcap(&(ti->priv->pi));
-	free(ti->priv);
+	/* NULL if tt_intervals_init failed */
+	if (ti->priv) {
+		free_pcap(&(ti->priv->pi));
+		free(ti->priv);
+		ti->priv = NULL;
+	}
 
 	/* Reset double-buffer state (buffers are static, no free needed) */
 	atomic_store(&ti->t5, NULL);
 	atomic_store(&ti->t5_write_idx, 0);
+	return 0;
+}
+
+int tt_intervals_free(struct tt_thread_info *ti)
+{
+	tt_intervals_stop(ti);
+	ring_buffer_free();
+	flow_pool_cleanup(&ref_flow_pool);
+	flow_pool_cleanup(&interval_flow_pool);
 	return 0;
 }

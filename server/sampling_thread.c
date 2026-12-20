@@ -73,7 +73,8 @@ int sample_thread_init(void (*_stats_handler)(struct iface_stats *counts))
 {
 	int err;
 
-	if (!g_iface || !_stats_handler) {
+	/* g_iface may be NULL: none selected yet */
+	if (!_stats_handler) {
 		return -1;
 	}
 	stats_handler = _stats_handler;
@@ -128,7 +129,9 @@ static int read_counters(const char *iface, struct sample *stats)
 	 * unavailable/restored transition logs exactly once at 1ms sample rate. */
 	static char last_bad_iface[MAX_IFACE_LEN];
 	struct rtnl_link *link;
-	assert(nl_sock);
+
+	if (!nl_sock || !iface || !iface[0])
+		return -1;
 
 	pthread_mutex_lock(&nl_sock_mutex);
 
@@ -206,6 +209,12 @@ void set_sample_period(int period)
 	sample_period_us = period;
 }
 
+/* A copy of g_iface: "" when none is selected yet */
+static char *copy_iface(void)
+{
+	return strdup(g_iface ? g_iface : "");
+}
+
 static void *run(void *data)
 {
 	(void)data; /* unused parameter. silence warning. */
@@ -218,7 +227,7 @@ static void *run(void *data)
 	clock_gettime(CLOCK_MONOTONIC, &deadline);
 
 	int sample_no = 0;
-	char *iface = strdup(g_iface);
+	char *iface = copy_iface();
 	struct iface_stats *stats_frame = raw_sample_buf_produce_next();
 	snprintf(stats_frame->iface, MAX_IFACE_LEN, "%s", iface);
 	stats_frame->sample_period_us = sample_period_us;
@@ -234,7 +243,7 @@ static void *run(void *data)
 		if (sample_no == 0) {
 			pthread_mutex_lock(&g_iface_mutex);
 			free(iface);
-			iface = strdup(g_iface);
+			iface = copy_iface();
 
 			stats_frame = raw_sample_buf_produce_next();
 			snprintf(stats_frame->iface, MAX_IFACE_LEN, "%s",

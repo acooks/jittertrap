@@ -18,7 +18,7 @@ The packages are not signed yet: Alpine and OpenWrt need `apk add --allow-untrus
 ### What's new since 0.08
 
 **Measurement**
-- Top talkers: throughput and packet rate per flow (protocol, addresses, ports and DSCP, IPv4 and IPv6): the top 20, and the next 20 together as "other".
+- Top talkers: throughput and packet rate per flow (protocol, addresses, ports and DSCP, IPv4 and IPv6): the top 20, and the next 20 together as "other". VLAN-tagged traffic is decoded, including stacked tags (802.1Q and 802.1ad).
 - TCP analysis per flow: round-trip time, advertised window (with scaling), and markers for SYN/FIN/RST, zero windows, duplicate ACKs, retransmissions and ECN.
 - RTP video and audio streams are detected (H.264, H.265, VP8, VP9, AV1), with codec, frame rate, bitrate, jitter and loss, and resolution for H.264 and H.265; MPEG-TS video streams with their codec and continuity errors. H.264 and H.265 RTP video can be played in the browser over WebRTC (not with the OpenWrt packages).
 - Charts: oscilloscope-style time axis, log/linear y-axis switch, side-by-side layout on wide screens, better mobile layout, and faster drawing for 10 Gbit/s and many streams.
@@ -26,13 +26,14 @@ The packages are not signed yet: Alpine and OpenWrt need `apk add --allow-untrus
 **Impairments and capture**
 - Rate limiting, alongside delay, jitter and loss.
 - Impairment programs: scripted sequences of impairments, run from the web UI.
-- A rolling 30-second packet capture: trigger it, then download the pcap. It is buffered in memory (10% of available memory by default, 16–256 MB), written to a private directory, and the oldest captures are deleted to keep at most three.
+- A rolling 30-second packet capture: trigger it, then download the pcap. It is buffered in memory (10% of available memory by default, 16–256 MB; a client can ask for more, up to half of the available memory), written to a private directory, and the oldest captures are deleted to keep at most three.
 - The interface list updates as interfaces come and go.
 
 **Server and deployment**
 - Runs as an unprivileged user with only the capabilities it needs (CAP_NET_RAW, CAP_NET_ADMIN, CAP_SYS_NICE); systemd and OpenRC services for the full tool and for a measurement-only monitor, of which only one runs at a time.
 - Websocket messages are compressed, and slow clients get a lower message rate instead of stalling the server.
 - Rejects malformed messages, and websockets opened by other sites' pages.
+- Doesn't crash on malformed packets or messages, or when the chosen interface can't be captured on, no allowed interface is present yet, or netlink is unavailable. The packet decoders and message parsers are fuzz-tested (`make -C fuzz run`).
 - Works behind a TLS reverse proxy (the web client uses wss:// over HTTPS); see `deploy/` for an nginx example.
 - Runs on one-CPU systems, and uses real-time scheduling only where its threads can have CPUs of their own; real-time scheduling now also works with musl (Alpine, OpenWrt).
 

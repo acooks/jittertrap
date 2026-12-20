@@ -69,22 +69,30 @@ int netem_init(void)
 	/* Bind and connect socket to protocol, NETLINK_ROUTE in our case. */
 	if (nl_connect(sock, NETLINK_ROUTE) < 0) {
 		syslog(LOG_ERR, "Failed to connect to kernel\n");
-		return -EOPNOTSUPP;
+		goto fail;
 	}
 
 	/* Retrieve a list of all available interfaces and populate cache. */
 	if (rtnl_link_alloc_cache(sock, AF_UNSPEC, &link_cache) < 0) {
 		syslog(LOG_ERR, "Error creating link cache\n");
-		return -EOPNOTSUPP;
+		goto fail;
 	}
 
 	/* Retrieve a list of all available qdiscs and populate cache. */
 	if (rtnl_qdisc_alloc_cache(sock, &qdisc_cache) < 0) {
 		syslog(LOG_ERR, "Error creating qdisc cache\n");
-		return -EOPNOTSUPP;
+		goto fail;
 	}
 
 	return 0;
+
+fail:
+	/* Nothing kept, for the next try */
+	nl_cache_free(link_cache);
+	link_cache = NULL;
+	nl_socket_free(sock);
+	sock = NULL;
+	return -EOPNOTSUPP;
 }
 
 int is_iface_allowed(const char *needle)
@@ -116,6 +124,13 @@ char **netem_list_ifaces(void)
 	char **ifaces;
 	char **i;
 	int count, size;
+
+	/* netem_init failed: none */
+	if (!link_cache) {
+		ifaces = calloc(1, sizeof(char *));
+		assert(NULL != ifaces);
+		return ifaces;
+	}
 
 	pthread_mutex_lock(&nl_sock_mutex);
 
@@ -313,6 +328,9 @@ int netem_get_params(char *iface, struct netem_params *params)
 	int delay, jitter, loss;
 	int ifindex = -1;
 
+	if (!link_cache)
+		return -1; /* netem_init failed */
+
 	pthread_mutex_lock(&nl_sock_mutex);
 	if ((err = nl_cache_refill(sock, link_cache)) < 0) {
 		syslog(LOG_ERR, "Unable to resync link cache: %s\n",
@@ -411,6 +429,9 @@ int netem_set_params(const char *iface, struct netem_params *params)
 	struct tc_netem_qopt qopt;
 	int ifindex;
 	int err;
+
+	if (!link_cache)
+		return -1; /* netem_init failed */
 
 	pthread_mutex_lock(&nl_sock_mutex);
 

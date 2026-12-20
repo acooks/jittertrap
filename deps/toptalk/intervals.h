@@ -51,6 +51,10 @@ void tt_update_ref_window_size(struct tt_thread_info *ti, struct timeval t);
 int tt_get_flow_count(void);
 void *tt_intervals_run(void *p);
 int tt_intervals_init(struct tt_thread_info *ti);
+/* After the capture thread is cancelled and joined: close the capture and
+ * forget its flows, keeping the ring and pools for tt_intervals_init. */
+int tt_intervals_stop(struct tt_thread_info *ti);
+/* tt_intervals_stop, and free the ring and pools too */
 int tt_intervals_free(struct tt_thread_info *ti);
 
 /*
@@ -113,6 +117,11 @@ void tt_bench_update_stats(struct flow_pkt *pkt);
  * capture thread does this every millisecond). */
 void tt_bench_start_intervals(struct timeval now);
 void tt_bench_expire_intervals(struct timeval now);
+
+/* Run one captured packet (DLT_EN10MB or DLT_LINUX_SLL) through the capture
+ * thread's per-packet path: decoding, stats, TCP, video and RTSP. */
+void tt_bench_handle_packet(int datalink, const struct pcap_pkthdr *h,
+                            const uint8_t *bytes);
 
 /* Copy a flow's packets-per-second stats. Returns -1 if the flow is unknown. */
 int tt_bench_get_pps(const struct flow *key, struct flow_pps_info *out);

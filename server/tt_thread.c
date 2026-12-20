@@ -4,6 +4,7 @@
 #include <pthread.h>
 #include <stdatomic.h>
 #include <string.h>
+#include <syslog.h>
 
 #include <jansson.h>
 
@@ -163,27 +164,34 @@ int tt_thread_restart(char *iface)
 	if (ti.thread_id) {
 		pthread_cancel(ti.thread_id);
 		pthread_join(ti.thread_id, &res);
-
-		/* After join, writer thread is dead. Reset the atomic pointer
-		 * so readers see NULL until new data is published.
-		 * Buffers are static in ti, so no free needed.
-		 */
-		atomic_store(&ti.t5, NULL);
-
-		free(ti.dev);
+		ti.thread_id = 0;
 	}
+	/* Close the last capture, and forget its flows. Readers see NULL
+	 * until the new thread publishes. */
+	tt_intervals_stop(&ti);
 
-	ti.dev = malloc(MAX_IFACE_LEN);
-	snprintf(ti.dev, MAX_IFACE_LEN, "%s", iface);
+	free(ti.dev);
+	ti.dev = strdup(iface);
+	if (!ti.dev)
+		return -1;
 
 	/* start & run thread for capture and interval processing */
-	tt_intervals_init(&ti);
+	if (tt_intervals_init(&ti)) {
+		syslog(LOG_ERR, "can't capture on %s: no top talkers\n", iface);
+		return -1;
+	}
 
 	err = pthread_attr_init(&ti.attr);
 	assert(!err);
 
 	err = pthread_create(&ti.thread_id, &ti.attr, tt_intervals_run, &ti);
-	assert(!err);
+	if (err) {
+		syslog(LOG_ERR, "can't start the capture thread: %s\n",
+		       strerror(err));
+		ti.thread_id = 0;
+		tt_intervals_stop(&ti);
+		return -1;
+	}
         pthread_setname_np(ti.thread_id, ti.thread_name);
 
 	tt_update_ref_window_size(&ti, tt_intervals[0]);

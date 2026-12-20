@@ -21,6 +21,10 @@ from jtharness import SanitizerError, ensure_iface, remove_iface, server, sh, ws
 
 ALLOWED_IFACE = "jt-ws-ok"
 OTHER_IFACE = "jt-ws-other"
+# Allowed too, but can't be captured on: one is down, one doesn't exist
+DOWN_IFACE = "jt-ws-down"
+GONE_IFACE = "jt-ws-gone"
+ALLOWED = f"{ALLOWED_IFACE}:{DOWN_IFACE}:{GONE_IFACE}"
 # TEST-NET-1 (RFC 5737): routed out of the dummy ALLOWED_IFACE and dropped
 TRAFFIC_NET = "192.0.2.1/24"
 TRAFFIC_DST = "192.0.2.2"
@@ -68,6 +72,12 @@ CASES = [
      no_netem_on(OTHER_IFACE)),
     ("dev_select without params", {"msg": "dev_select"}, None),
     ("dev_select with non-string iface", {"msg": "dev_select", "p": {"iface": []}}, None),
+    ("dev_select an interface that doesn't exist",
+     {"msg": "dev_select", "p": {"iface": GONE_IFACE}}, None),
+    ("dev_select an interface that is down",
+     {"msg": "dev_select", "p": {"iface": DOWN_IFACE}}, None),
+    ("dev_select back to one that works",
+     {"msg": "dev_select", "p": {"iface": ALLOWED_IFACE}}, None),
     ("pcap_trigger without params", {"msg": "pcap_trigger"}, None),
     ("pcap_config without params", {"msg": "pcap_config"}, None),
     ("pcap_config with zero duration",
@@ -117,10 +127,8 @@ async def server_ok(port, proc):
         return False
 
 
-async def check_case(port, proc, log, msg, hook):
-    problems = []
-    if err := await send_one(port, msg, hook):
-        problems.append(err)
+async def health(port, proc, log, problems):
+    """problems, plus any sign the server is unwell, with the log tail."""
     if not await server_ok(port, proc):
         problems.append(f"server died (exit {proc.poll()})")
     report = log.new_report()
@@ -131,9 +139,32 @@ async def check_case(port, proc, log, msg, hook):
     return problems
 
 
+async def check_case(port, proc, log, msg, hook):
+    err = await send_one(port, msg, hook)
+    return await health(port, proc, log, [err] if err else [])
+
+
+def report(desc, problems):
+    """Print the outcome; True if it failed."""
+    print(f"{'FAIL' if problems else 'ok  '}: {desc}")
+    for p in problems:
+        print("      " + p.replace("\n", "\n      "))
+    return bool(problems)
+
+
+async def none_allowed_present(binary, port):
+    """Every allowed interface is missing when the first client connects:
+    the server waits for one to appear."""
+    async with server(binary, port, GONE_IFACE, "malformed-none") as (log, proc):
+        problems = await health(port, proc, log, [])
+    return report("no allowed interface present", problems)
+
+
 async def run_all(binary, port):
     ensure_iface(ALLOWED_IFACE)
     ensure_iface(OTHER_IFACE)
+    ensure_iface(DOWN_IFACE)
+    sh(f"sudo -n ip link set {DOWN_IFACE} down", check=True)
     sh(f"sudo -n ip addr add {TRAFFIC_NET} dev {ALLOWED_IFACE}", check=True)
     failed = 0
     pending = list(CASES)
@@ -142,25 +173,26 @@ async def run_all(binary, port):
         # crash doesn't mask the cases after it.
         while pending:
             try:
-                async with server(binary, port, ALLOWED_IFACE, "malformed") as (log, proc):
+                async with server(binary, port, ALLOWED, "malformed") as (log, proc):
                     while pending:
                         desc, msg, hook = pending.pop(0)
                         problems = await check_case(port, proc, log, msg, hook)
-                        print(f"{'FAIL' if problems else 'ok  '}: {desc}")
-                        for p in problems:
-                            print("      " + p.replace("\n", "\n      "))
-                        if problems:
+                        if report(desc, problems):
                             failed += 1
                             break
             except SanitizerError as e:
-                failed += 1
-                print("FAIL: sanitizer report at server shutdown\n" + str(e))
+                failed += report("sanitizer report at server shutdown", [str(e)])
+        try:
+            failed += await none_allowed_present(binary, port)
+        except SanitizerError as e:
+            failed += report("sanitizer report at server shutdown", [str(e)])
     finally:
         remove_iface(ALLOWED_IFACE)
         remove_iface(OTHER_IFACE)
+        remove_iface(DOWN_IFACE)
 
     if failed:
-        print(f"{failed} of {len(CASES)} case(s) failed")
+        print(f"{failed} case(s) failed")
         return 1
     print("All malformed-message tests passed.")
     return 0

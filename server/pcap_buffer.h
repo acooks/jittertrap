@@ -175,6 +175,13 @@ void pcap_buf_reset(int dlt);
 uint64_t pcap_buf_get_available_memory(void);
 
 /*
+ * The most of asked (bytes) a requested buffer gets: half of available, as
+ * its pool fills to its size and the OOM killer would end the server. At
+ * least PCAP_BUF_MIN_MEM_MB. pcap_buf_init and pcap_buf_set_config apply it.
+ */
+uint32_t pcap_buf_limit_memory(uint32_t asked, uint64_t available);
+
+/*
  * Calculate optimal buffer size for given parameters.
  *
  * duration_sec: Desired rolling window duration

@@ -19,6 +19,9 @@
 #define RTSP_METHOD_PAUSE    "PAUSE"
 #define RTSP_METHOD_TEARDOWN "TEARDOWN"
 
+/* The most of one packet's payload parsed: the headers and SDP */
+#define RTSP_MAX_MSG_LEN 4096
+
 /* Session timeout: 60 seconds of inactivity */
 #define RTSP_SESSION_TIMEOUT_NS (60ULL * 1000000000ULL)
 
@@ -274,6 +277,7 @@ static struct rtsp_session *find_or_create_session(struct rtsp_tap_state *state,
 /*
  * Process an RTSP message (request or response)
  */
+/* One RTSP message, NUL-terminated at len */
 static int process_rtsp_message(struct rtsp_session *session,
                                 const char *msg, size_t len,
                                 uint64_t timestamp)
@@ -322,14 +326,13 @@ static int process_rtsp_message(struct rtsp_session *session,
 		size_t sess_len;
 		const char *sess = get_header_value(msg, len, "Session", &sess_len);
 		if (sess && sess_len > 0) {
-			size_t copy_len = sess_len < sizeof(session->session_id) - 1 ?
-			                  sess_len : sizeof(session->session_id) - 1;
-			/* Copy up to semicolon (session ID may have ;timeout=X) */
-			for (size_t i = 0; i < copy_len; i++) {
-				if (sess[i] == ';')
-					break;
-				session->session_id[i] = sess[i];
-			}
+			/* Up to a semicolon (session ID may have ;timeout=X) */
+			int id_len = 0;
+
+			while ((size_t)id_len < sess_len && sess[id_len] != ';')
+				id_len++;
+			snprintf(session->session_id, sizeof(session->session_id),
+			         "%.*s", id_len, sess);
 		}
 
 		return 1;
@@ -349,13 +352,19 @@ static int process_rtsp_message(struct rtsp_session *session,
 		return 1;
 	}
 	if (strncmp(msg, RTSP_METHOD_DESCRIBE, strlen(RTSP_METHOD_DESCRIBE)) == 0) {
-		/* Extract URL */
-		const char *url_start = msg + strlen(RTSP_METHOD_DESCRIBE) + 1;
-		const char *url_end = strchr(url_start, ' ');
+		/* Extract URL: "DESCRIBE <url> RTSP/1.0" */
+		const char *url_start = msg + strlen(RTSP_METHOD_DESCRIBE);
+		const char *url_end;
+
+		if (*url_start != ' ')
+			return 1;
+		url_start++;
+		url_end = strchr(url_start, ' ');
 		if (url_end) {
-			size_t url_len = url_end - url_start;
-			if (url_len < sizeof(session->url))
-				strncpy(session->url, url_start, url_len);
+			int url_len = (int)(url_end - url_start);
+			if ((size_t)url_len < sizeof(session->url))
+				snprintf(session->url, sizeof(session->url),
+				         "%.*s", url_len, url_start);
 		}
 		return 1;
 	}
@@ -425,7 +434,16 @@ int rtsp_tap_process_packet(struct rtsp_tap_state *state,
 	if (!session)
 		return 0;
 
-	return process_rtsp_message(session, data, len, timestamp);
+	/* The parser uses string functions: give it a terminated copy (of what
+	 * fits: the headers and SDP come first) */
+	char msg[RTSP_MAX_MSG_LEN + 1];
+
+	if (len > RTSP_MAX_MSG_LEN)
+		len = RTSP_MAX_MSG_LEN;
+	memcpy(msg, data, len);
+	msg[len] = '\0';
+
+	return process_rtsp_message(session, msg, len, timestamp);
 }
 
 const struct rtsp_media *rtsp_tap_find_media_for_rtp(

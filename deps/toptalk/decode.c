@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include <pcap.h>
+#include <stddef.h>
 #include <time.h>
 #include <net/ethernet.h>
 #include <arpa/inet.h>
@@ -21,10 +22,69 @@ static int decode_ip6_internal(const uint8_t *packet,
                                const uint8_t *packet_start,
                                struct flow_pkt *pkt, char *errstr);
 
+/* 802.1ad (QinQ) service tag, as 802.1Q's ETHERTYPE_VLAN */
+#ifndef ETHERTYPE_QINQ
+#define ETHERTYPE_QINQ 0x88a8
+#endif
+
+/* Network byte order, at any alignment */
+static uint16_t read_be16(const uint8_t *p)
+{
+	return (uint16_t)(p[0] << 8 | p[1]);
+}
+
+/*
+ * The transport header at next, of protocol proto, which must fit before
+ * end_of_packet. Records where TCP and UDP headers start, from packet_start
+ * (if given).
+ */
+static int decode_l4(uint8_t proto, const void *next,
+                     const uint8_t *end_of_packet,
+                     const uint8_t *packet_start, struct flow_pkt *pkt,
+                     char *errstr)
+{
+	/* What each decoder reads: TCP's fixed header, 8 bytes of the rest */
+	size_t need = proto == IPPROTO_TCP ? 20 : 8;
+	int ret;
+
+	if ((const uint8_t *)next + need > end_of_packet) {
+		snprintf(errstr, DECODE_ERRBUF_SIZE,
+		         "*** Truncated protocol [0x%02x] header", proto);
+		return -1;
+	}
+
+	switch (proto) {
+	case IPPROTO_TCP:
+		ret = decode_tcp(next, pkt, errstr);
+		break;
+	case IPPROTO_UDP:
+		ret = decode_udp(next, pkt, errstr);
+		break;
+	case IPPROTO_ICMP:
+		return decode_icmp(next, pkt, errstr);
+	case IPPROTO_IGMP:
+		return decode_igmp(next, pkt, errstr);
+	case IPPROTO_ICMPV6:
+		return decode_icmp6(next, end_of_packet, pkt, errstr);
+	case IPPROTO_ESP:
+		return decode_esp(next, pkt, errstr);
+	default:
+		snprintf(errstr, DECODE_ERRBUF_SIZE,
+		         "*** Protocol [0x%02x] unknown", proto);
+		return -1;
+	}
+	/* TCP and UDP: where the header starts, for the per-packet code */
+	if (ret == 0 && packet_start) {
+		pkt->l4_offset =
+		    (uint16_t)((const uint8_t *)next - packet_start);
+		pkt->has_l4_offset = 1;
+	}
+	return ret;
+}
+
 int decode_ethernet(const struct pcap_pkthdr *h, const uint8_t *wirebits,
                     struct flow_pkt *pkt, char *errstr)
 {
-	const struct hdr_ethernet *ethernet;
 	const uint8_t *end_of_packet = wirebits + h->caplen;
 	const uint8_t *packet_start = wirebits;
 	int ret;
@@ -35,27 +95,35 @@ int decode_ethernet(const struct pcap_pkthdr *h, const uint8_t *wirebits,
 	pkt->flow_rec.packets = 1;
 	pkt->has_l4_offset = 0;  /* Default: no L4 offset */
 
-	ethernet = (struct hdr_ethernet *)wirebits;
+	if (h->caplen < HDR_LEN_ETHER) {
+		snprintf(errstr, DECODE_ERRBUF_SIZE, "*** Truncated Ethernet frame");
+		return -1;
+	}
 
-	switch (ntohs(ethernet->type)) {
-	case ETHERTYPE_IP:
-		ret = decode_ip4_internal(wirebits + HDR_LEN_ETHER, end_of_packet,
-		                          packet_start, pkt, errstr);
-		break;
-	case ETHERTYPE_VLAN:
-		/* For VLAN, recurse with position shifted past VLAN tag.
-		 * The inner call computes l4_offset from its packet_start,
-		 * so we adjust to get offset from original packet start. */
-		ret = decode_ethernet(h, wirebits + HDR_LEN_ETHER_VLAN, pkt,
-		                      errstr);
-		if (ret == 0 && pkt->has_l4_offset) {
-			/* Add 4 bytes to account for VLAN tag the inner call skipped */
-			pkt->l4_offset += (HDR_LEN_ETHER_VLAN - HDR_LEN_ETHER);
+	/* The EtherType, after any number of VLAN tags (802.1Q, 802.1ad),
+	 * each 4 bytes before it */
+	size_t type_at = offsetof(struct hdr_ethernet, type);
+	uint16_t type = read_be16(wirebits + type_at);
+
+	while (type == ETHERTYPE_VLAN || type == ETHERTYPE_QINQ) {
+		type_at += HDR_LEN_ETHER_VLAN - HDR_LEN_ETHER;
+		if (type_at + 2 > h->caplen) {
+			snprintf(errstr, DECODE_ERRBUF_SIZE,
+			         "*** Truncated VLAN tag");
+			return -1;
 		}
+		type = read_be16(wirebits + type_at);
+	}
+	const uint8_t *payload = wirebits + type_at + 2;
+
+	switch (type) {
+	case ETHERTYPE_IP:
+		ret = decode_ip4_internal(payload, end_of_packet, packet_start,
+		                          pkt, errstr);
 		break;
 	case ETHERTYPE_IPV6:
-		ret = decode_ip6_internal(wirebits + HDR_LEN_ETHER, end_of_packet,
-		                          packet_start, pkt, errstr);
+		ret = decode_ip6_internal(payload, end_of_packet, packet_start,
+		                          pkt, errstr);
 		break;
 	case ETHERTYPE_ARP:
 		snprintf(errstr, DECODE_ERRBUF_SIZE, "%s", "ARP ignored");
@@ -68,7 +136,7 @@ int decode_ethernet(const struct pcap_pkthdr *h, const uint8_t *wirebits,
 	default:
 		/* we don't know how to decode other types right now. */
 		snprintf(errstr, DECODE_ERRBUF_SIZE,
-		         "EtherType [0x%04x] ignored", ntohs(ethernet->type));
+		         "EtherType [0x%04x] ignored", type);
 		ret = -1;
 		break;
 	}
@@ -89,6 +157,10 @@ int decode_linux_sll(const struct pcap_pkthdr *h, const uint8_t *wirebits,
 	pkt->flow_rec.packets = 1;
 	pkt->has_l4_offset = 0;  /* Default: no L4 offset */
 
+	if (h->caplen < SLL_HDR_LEN) {
+		snprintf(errstr, DECODE_ERRBUF_SIZE, "*** Truncated SLL header");
+		return -1;
+	}
 	sll = (struct sll_header *)wirebits;
 	switch (ntohs(sll->sll_protocol)) {
 	case ETHERTYPE_IP:
@@ -114,12 +186,16 @@ static int decode_ip6_internal(const uint8_t *packet,
                                const uint8_t *packet_start,
                                struct flow_pkt *pkt, char *errstr)
 {
-	int ret;
 	const void *next = (uint8_t *)packet + sizeof(struct hdr_ipv6);
 	const struct hdr_ipv6 *ip6_packet = (const struct hdr_ipv6 *)packet;
 	uint8_t next_hdr, hdr_len;
 	size_t total_ext_len;
 	int is_ext_header = 1;
+
+	if (packet + sizeof(struct hdr_ipv6) > end_of_packet) {
+		snprintf(errstr, DECODE_ERRBUF_SIZE, "*** Truncated IPv6 header");
+		return -1;
+	}
 
 	pkt->flow_rec.flow.ethertype = ETHERTYPE_IPV6;
 	pkt->flow_rec.flow.src_ip6 = (ip6_packet->ip6_src);
@@ -135,7 +211,13 @@ static int decode_ip6_internal(const uint8_t *packet,
 		case IPPROTO_ROUTING:
 		case IPPROTO_FRAGMENT:
 		case IPPROTO_DSTOPTS: /* IPv6 Destination Options */
-			hdr_len = *((uint8_t *)next + 1);
+			/* Its next header and length, then the rest */
+			if ((const uint8_t *)next + 2 > end_of_packet) {
+				snprintf(errstr, DECODE_ERRBUF_SIZE,
+				         "*** Truncated IPv6 extension header");
+				return -1;
+			}
+			hdr_len = *((const uint8_t *)next + 1);
 			total_ext_len = (hdr_len + 1) * 8;
 
 			if ((const uint8_t *)next + total_ext_len >
@@ -145,8 +227,8 @@ static int decode_ip6_internal(const uint8_t *packet,
 				    "*** Invalid IPv6 extension header length");
 				return -1; // Packet is malformed
 			}
-			next = (uint8_t *)next + total_ext_len;
-			next_hdr = *((uint8_t *)next);
+			next_hdr = *((const uint8_t *)next);
+			next = (const uint8_t *)next + total_ext_len;
 			break;
 		default:
 			is_ext_header = 0;
@@ -154,50 +236,8 @@ static int decode_ip6_internal(const uint8_t *packet,
 		}
 	}
 
-	if ((const uint8_t *)next + 8 >
-	    end_of_packet) { // 8 is the size of the smallest L4 header (UDP)
-		snprintf(errstr, DECODE_ERRBUF_SIZE,
-		         "*** Truncated IPv6 packet");
-		return -1;
-	}
-
-	/* Transport proto TCP/UDP/ICMP */
-	switch (next_hdr) {
-	case IPPROTO_TCP:
-		ret = decode_tcp(next, pkt, errstr);
-		/* Store L4 offset for TCP packets */
-		if (ret == 0 && packet_start) {
-			pkt->l4_offset = (uint16_t)((const uint8_t *)next - packet_start);
-			pkt->has_l4_offset = 1;
-		}
-		break;
-	case IPPROTO_UDP:
-		ret = decode_udp(next, pkt, errstr);
-		/* Store L4 offset for UDP packets */
-		if (ret == 0 && packet_start) {
-			pkt->l4_offset = (uint16_t)((const uint8_t *)next - packet_start);
-			pkt->has_l4_offset = 1;
-		}
-		break;
-	case IPPROTO_ICMP:
-		ret = decode_icmp(next, pkt, errstr);
-		break;
-	case IPPROTO_IGMP:
-		ret = decode_igmp(next, pkt, errstr);
-		break;
-	case IPPROTO_ICMPV6:
-		ret = decode_icmp6(next, end_of_packet, pkt, errstr);
-		break;
-	case IPPROTO_ESP:
-		ret = decode_esp(next, pkt, errstr);
-		break;
-	default:
-		snprintf(errstr, DECODE_ERRBUF_SIZE,
-		         "*** Protocol [0x%02x] unknown", ip6_packet->next_hdr);
-		ret = -1;
-		break;
-	}
-	return ret;
+	return decode_l4(next_hdr, next, end_of_packet, packet_start, pkt,
+	                 errstr);
 }
 
 /* Public wrapper for backwards compatibility */
@@ -213,56 +253,29 @@ static int decode_ip4_internal(const uint8_t *packet,
                                const uint8_t *packet_start,
                                struct flow_pkt *pkt, char *errstr)
 {
-	int ret;
 	const void *next;
 	const struct hdr_ipv4 *ip4_packet = (const struct hdr_ipv4 *)packet;
-	unsigned int size_ip = IP_HL(ip4_packet) * 4;
-	if (size_ip < 20) {
+	unsigned int size_ip;
+
+	if (packet + 20 > end_of_packet) {
+		snprintf(errstr, DECODE_ERRBUF_SIZE, "*** Truncated IPv4 header");
+		return -1;
+	}
+	size_ip = IP_HL(ip4_packet) * 4;
+	if (size_ip < 20 || packet + size_ip > end_of_packet) {
 		snprintf(errstr, DECODE_ERRBUF_SIZE,
 		         "*** Invalid IP header length: %u bytes", size_ip);
 		return -1;
 	}
-	next = ((uint8_t *)ip4_packet + size_ip);
+	next = ((const uint8_t *)ip4_packet + size_ip);
 
 	pkt->flow_rec.flow.ethertype = ETHERTYPE_IP;
 	pkt->flow_rec.flow.src_ip = (ip4_packet->ip_src);
 	pkt->flow_rec.flow.dst_ip = (ip4_packet->ip_dst);
 	pkt->flow_rec.flow.tclass = IPTOS_DSCP(ip4_packet->ip_tos);
 
-	/* IP proto TCP/UDP/ICMP */
-	switch (ip4_packet->ip_p) {
-	case IPPROTO_TCP:
-		ret = decode_tcp(next, pkt, errstr);
-		/* Store L4 offset for TCP packets */
-		if (ret == 0 && packet_start) {
-			pkt->l4_offset = (uint16_t)((const uint8_t *)next - packet_start);
-			pkt->has_l4_offset = 1;
-		}
-		break;
-	case IPPROTO_UDP:
-		ret = decode_udp(next, pkt, errstr);
-		/* Store L4 offset for UDP packets */
-		if (ret == 0 && packet_start) {
-			pkt->l4_offset = (uint16_t)((const uint8_t *)next - packet_start);
-			pkt->has_l4_offset = 1;
-		}
-		break;
-	case IPPROTO_ICMP:
-		ret = decode_icmp(next, pkt, errstr);
-		break;
-	case IPPROTO_IGMP:
-		ret = decode_igmp(next, pkt, errstr);
-		break;
-	case IPPROTO_ESP:
-		ret = decode_esp(next, pkt, errstr);
-		break;
-	default:
-		snprintf(errstr, DECODE_ERRBUF_SIZE,
-		         "*** Protocol [0x%02x] unknown", ip4_packet->ip_p);
-		ret = -1;
-		break;
-	}
-	return ret;
+	return decode_l4(ip4_packet->ip_p, next, end_of_packet, packet_start,
+	                 pkt, errstr);
 }
 
 /* Public wrapper for backwards compatibility */
@@ -293,8 +306,13 @@ int decode_tcp_extended(const struct hdr_tcp *packet,
                         struct flow_pkt_tcp *pkt,
                         char *errstr)
 {
-	unsigned int size_tcp = (TH_OFF(packet) * 4);
+	unsigned int size_tcp;
 
+	if ((const uint8_t *)packet + 20 > end_of_packet) {
+		snprintf(errstr, DECODE_ERRBUF_SIZE, "*** Truncated TCP header");
+		return -1;
+	}
+	size_tcp = TH_OFF(packet) * 4;
 	if (size_tcp < 20) {
 		snprintf(errstr, DECODE_ERRBUF_SIZE,
 		         "*** Invalid TCP header length: %u bytes", size_tcp);

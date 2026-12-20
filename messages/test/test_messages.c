@@ -247,6 +247,99 @@ static void test_ws_compress(void)
 	assert(jt_ws_compress("{\"msg\":\"stats\"}", 15, &frame, &frame_len) == 1);
 }
 
+/*
+ * Every message, from either end, with each field (and each field of the
+ * fields, and of the first element of an array) missing or of every other
+ * type: refused or unpacked, never a crash (run under ASan).
+ */
+static const char *const wrong_values[] = {
+	"null", "true", "-1", "7", "1.5", "\"x\"", "[]", "[1]", "{}", "{\"a\":1}",
+};
+#define N_WRONG (sizeof(wrong_values) / sizeof(wrong_values[0]))
+
+static int tried;
+
+static void try_unpack(const struct jt_msg_type *t, json_t *root)
+{
+	/* A copy: unpackers clear "p", which the next cases still need */
+	json_t *copy = json_deep_copy(root);
+	void *data;
+
+	assert(copy);
+	tried++;
+	if (t->to_struct(copy, &data) == 0)
+		t->free(data);
+	json_decref(copy);
+}
+
+static void corrupt(const struct jt_msg_type *t, json_t *root, json_t *v,
+                    int depth);
+
+/* Try each wrong value in place of slot, in obj (a key) or arr (index 0) */
+static void corrupt_slot(const struct jt_msg_type *t, json_t *root,
+                         json_t *obj, const char *key, json_t *arr,
+                         int depth)
+{
+	json_t *orig = json_incref(obj ? json_object_get(obj, key)
+	                               : json_array_get(arr, 0));
+
+	if (obj) {
+		json_object_del(obj, key);
+		try_unpack(t, root);
+	}
+	for (size_t i = 0; i < N_WRONG; i++) {
+		json_t *w = json_loads(wrong_values[i], JSON_DECODE_ANY, NULL);
+
+		assert(w);
+		if (obj)
+			json_object_set_new(obj, key, w);
+		else
+			json_array_set_new(arr, 0, w);
+		try_unpack(t, root);
+	}
+	if (obj)
+		json_object_set(obj, key, orig);
+	else
+		json_array_set(arr, 0, orig);
+	corrupt(t, root, orig, depth + 1);
+	json_decref(orig);
+}
+
+static void corrupt(const struct jt_msg_type *t, json_t *root, json_t *v,
+                    int depth)
+{
+	if (depth > 3)
+		return;
+	if (json_is_object(v)) {
+		char keys[64][64];
+		size_t n = 0;
+		const char *key;
+		json_t *val;
+
+		/* Copied: corrupt_slot changes the object */
+		json_object_foreach(v, key, val) {
+			if (n < 64)
+				snprintf(keys[n++], sizeof(keys[0]), "%s", key);
+		}
+		for (size_t i = 0; i < n; i++)
+			corrupt_slot(t, root, v, keys[i], NULL, depth);
+	} else if (json_is_array(v) && json_array_size(v) > 0) {
+		corrupt_slot(t, root, NULL, NULL, v, depth);
+	}
+}
+
+static void test_malformed_messages(const int *types)
+{
+	for (; *types != JT_MSG_END; types++) {
+		const struct jt_msg_type *t = &jt_messages[*types];
+		json_t *root = json_loads(t->get_test_msg(), 0, NULL);
+
+		assert(root);
+		corrupt(t, root, root, 0);
+		json_decref(root);
+	}
+}
+
 int main(void)
 {
 	int err;
@@ -265,6 +358,11 @@ int main(void)
 
 	printf("testing malformed toptalk messages...\n");
 	test_toptalk_malformed();
+
+	printf("testing malformed messages...\n");
+	test_malformed_messages(jt_msg_types_s2c);
+	test_malformed_messages(jt_msg_types_c2s);
+	printf("%d malformed messages refused or unpacked\n", tried);
 
 	printf("testing compressed messages...\n");
 	test_ws_compress();

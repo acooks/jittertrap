@@ -12,6 +12,7 @@
 #include <math.h>
 #include <assert.h>
 #include <syslog.h>
+#include <net/if.h>
 #include <unistd.h>
 
 #include <jansson.h>
@@ -116,9 +117,16 @@ static int do_select_iface(const char *iface)
 		       iface, get_allowed_ifaces());
 		return -1;
 	}
+	if (if_nametoindex(iface) == 0) {
+		syslog(LOG_WARNING,
+		       "ignoring request to switch to iface: [%s] - "
+		       "no such iface\n", iface);
+		return -1;
+	}
 	snprintf(g_selected_iface, MAX_IFACE_LEN, "%s", iface);
 	syslog(LOG_INFO, "switching to iface: [%s]\n", iface);
 	sample_iface(iface);
+	/* Without top talkers (it logs why), the rest still works */
 	tt_thread_restart((char *)iface);
 
 	jt_srv_send_select_iface();
@@ -147,8 +155,10 @@ static void get_first_iface(char *iface)
 		syslog(LOG_WARNING, "No interfaces available. "
 		       "Allowed interfaces: %s\n",
 		       get_allowed_ifaces());
+		iface[0] = '\0';
+	} else {
+		snprintf(iface, MAX_IFACE_LEN, "%s", *i);
 	}
-	snprintf(iface, MAX_IFACE_LEN, "%s", *i);
 
 	while (*i) {
 		free(*i);
@@ -495,9 +505,8 @@ static int set_pcap_config(void *data)
 		buf_cfg.pre_trigger_sec = cfg->pre_trigger_sec;
 		buf_cfg.post_trigger_sec = cfg->post_trigger_sec;
 
-		if (cfg->max_memory_mb > 0) {
-			buf_cfg.max_memory_bytes = cfg->max_memory_mb * 1024 * 1024;
-		}
+		/* As asked: 0 keeps the size (buf_cfg's is after the limit) */
+		buf_cfg.max_memory_bytes = cfg->max_memory_mb * 1024 * 1024;
 
 		pcap_buf_set_config(&buf_cfg);
 	}
@@ -813,7 +822,9 @@ static int jt_init(void)
 
 	iface = malloc(MAX_IFACE_LEN);
 	get_first_iface(iface);
-	select_iface(iface);
+	/* With none, on_link_change selects the first that appears */
+	if (iface[0])
+		select_iface(iface);
 	free(iface);
 
 	mq_tt_init("tt");
@@ -841,7 +852,12 @@ int jt_srv_pause(void)
 {
 	int err;
 
-	assert(JT_STATE_RUNNING == g_jt_state);
+	/* The last client left before the tick that starts us: don't */
+	if (JT_STATE_STARTING == g_jt_state)
+		g_jt_state = JT_STATE_STOPPED;
+	/* Not started (or jt_init failed) */
+	if (JT_STATE_RUNNING != g_jt_state)
+		return 0;
 
 	err = mq_stats_consumer_unsubscribe(stats_consumer_id);
 	assert(!err);
@@ -895,7 +911,12 @@ int jt_server_tick(void)
 {
 	switch (g_jt_state) {
 	case JT_STATE_STARTING:
-		jt_init();
+		if (jt_init()) {
+			/* Try again when the next client connects */
+			syslog(LOG_ERR, "can't start: netlink unavailable\n");
+			g_jt_state = JT_STATE_STOPPED;
+			break;
+		}
 		jt_srv_send_iface_list();
 		jt_srv_send_select_iface();
 		jt_srv_send_netem_params();
@@ -979,6 +1000,16 @@ static int jt_msg_handler(char *in_unsafe, int len, const int *msg_type_arr)
 
 	jt_messages[*msg_type].print(data, printable, sizeof(printable));
 	syslog(LOG_DEBUG, "MSG received: %s", printable);
+
+	/* Until jt_init has run (or after it failed) there's no capture or
+	 * netem to act on: once it runs, clients get the state it chose */
+	if (!jt_srv_is_ready() && (*msg_type == JT_MSG_SELECT_IFACE_V1 ||
+	                           *msg_type == JT_MSG_SET_NETEM_V1)) {
+		syslog(LOG_WARNING, "[%s] ignored: not started\n",
+		       jt_messages[*msg_type].key);
+		jt_messages[*msg_type].free(data);
+		return -1;
+	}
 
 	switch (*msg_type) {
 	case JT_MSG_SELECT_IFACE_V1:
