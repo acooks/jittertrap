@@ -1,0 +1,9 @@
+/fuzz-packet
+/fuzz-message
+/message-seeds
+/corpus/
+/work/
+/crash-*
+/leak-*
+/timeout-*
+/oom-*

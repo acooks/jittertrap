@@ -63,3 +63,31 @@ jobs:
       env:
         ASAN_OPTIONS: abort_on_error=1
 
+  fuzz:
+    name: Fuzz packets and messages
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Check out repository code
+      uses: actions/checkout@v4
+
+    - name: Install Build Dependencies
+      run: |
+          sudo apt-get update
+          sudo apt-get install clang libjansson-dev libpcap-dev zlib1g-dev pkgconf
+
+    - name: Replay past crashes, then fuzz each for a minute
+      run: make -C fuzz run FUZZ_TIME=60
+
+    - name: Keep what crashed
+      if: failure()
+      uses: actions/upload-artifact@v4
+      with:
+        name: fuzz-crashes
+        path: |
+          fuzz/crash-*
+          fuzz/leak-*
+          fuzz/timeout-*
+          fuzz/oom-*
+        if-no-files-found: ignore
+
