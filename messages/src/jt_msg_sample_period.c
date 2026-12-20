@@ -1,5 +1,4 @@
 #include <string.h>
-#include <assert.h>
 #include <jansson.h>
 
 #include "jt_message_types.h"
@@ -30,14 +29,17 @@ int jt_sample_period_unpacker(json_t *root, void **data)
 	json_t *params, *sp_token;
 	int *sp;
 
+	/* From the other end of a websocket: refuse what is malformed */
 	params = json_object_get(root, "p");
-	assert(params);
 	sp_token = json_object_get(params, "period");
-	assert(JSON_INTEGER == json_typeof(sp_token));
+	if (!json_is_integer(sp_token))
+		return -1;
 
 	// yes, this is stupid, but the unpacker and consumer can only
 	// communicate by passing a pointer.
 	sp = malloc(sizeof(int));
+	if (!sp)
+		return -1;
 	*sp = json_integer_value(sp_token);
 
 	*data = sp;

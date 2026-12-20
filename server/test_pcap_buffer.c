@@ -140,6 +140,27 @@ int test_init_with_config(void)
 	return 0;
 }
 
+/* A requested buffer gets at most half of the free memory */
+int test_limit_memory(void)
+{
+	const uint64_t mb = 1024 * 1024;
+
+	printf("test_limit_memory... ");
+
+	/* A 128 MB router with 80 MB free: the UI's 256 MB becomes 40 MB */
+	assert(pcap_buf_limit_memory(256 * mb, 80 * mb) == 40 * mb);
+	/* Within half: as asked */
+	assert(pcap_buf_limit_memory(64 * mb, 1024 * mb) == 64 * mb);
+	assert(pcap_buf_limit_memory(512 * mb, 1024 * mb) == 512 * mb);
+	/* Never under the minimum, even with nothing free (or unknown) */
+	assert(pcap_buf_limit_memory(256 * mb, 0) ==
+	       PCAP_BUF_MIN_MEM_MB * mb);
+	assert(pcap_buf_limit_memory(8 * mb, 0) == 8 * mb);
+
+	printf("OK\n");
+	return 0;
+}
+
 int test_double_init(void)
 {
 	struct pcap_buf_config cfg1 = test_config();
@@ -1053,6 +1074,32 @@ int test_set_config_reinit(void)
 
 	pcap_buf_destroy();
 
+	printf("OK\n");
+	return 0;
+}
+
+/* A client sends the same pcap_config on each connect: it must not empty
+ * the buffer. (Here the size isn't limited by free memory; when it is, the
+ * request is still what's compared.) */
+int test_set_config_same_size_keeps_packets(void)
+{
+	struct pcap_buf_config cfg = test_config();
+	struct pcap_buf_stats stats;
+	struct pcap_pkthdr hdr = make_pkthdr(100, time(NULL), 0);
+	uint8_t *data = make_packet_data(100);
+
+	printf("test_set_config_same_size_keeps_packets... ");
+	assert(data);
+	assert(pcap_buf_init(&cfg) == 0);
+	assert(pcap_buf_enable() == 0);
+	assert(pcap_buf_store_packet(&hdr, data) == 0);
+
+	assert(pcap_buf_set_config(&cfg) == 0);
+	assert(pcap_buf_get_stats(&stats) == 0);
+	assert(stats.total_packets == 1);
+
+	pcap_buf_destroy();
+	free(data);
 	printf("OK\n");
 	return 0;
 }
@@ -2072,6 +2119,7 @@ int main(void)
 	/* Basic lifecycle */
 	assert(0 == test_init_destroy());
 	assert(0 == test_init_with_config());
+	assert(0 == test_limit_memory());
 	assert(0 == test_double_init());
 	assert(0 == test_destroy_without_init());
 
@@ -2108,6 +2156,7 @@ int main(void)
 	/* Configuration */
 	assert(0 == test_get_stats());
 	assert(0 == test_get_set_config());
+	assert(0 == test_set_config_same_size_keeps_packets());
 	assert(0 == test_set_config_reinit());
 	assert(0 == test_reject_invalid_window());
 

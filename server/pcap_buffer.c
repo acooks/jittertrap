@@ -25,6 +25,7 @@
 #define _GNU_SOURCE
 #endif
 #include <stdio.h>
+#include <syslog.h>
 #include <stdlib.h>
 #include <string.h>
 #include <dirent.h>
@@ -57,6 +58,9 @@ struct pcap_buffer {
 	/* State and configuration */
 	pcap_buf_state_t state;
 	struct pcap_buf_config config;
+	/* config.max_memory_bytes before pcap_buf_limit_memory: a repeat of
+	 * the same request changes nothing, though free memory has */
+	uint32_t asked_memory_bytes;
 	uint64_t dropped_packets;    /* Evicted or too large, since reset */
 
 	/* Trigger state */
@@ -480,6 +484,23 @@ static void set_state(pcap_buf_state_t state)
 	pthread_mutex_unlock(&pkt_lock);
 }
 
+#define MIN_MEM_BYTES ((uint64_t)PCAP_BUF_MIN_MEM_MB * 1024 * 1024)
+
+uint32_t pcap_buf_limit_memory(uint32_t asked, uint64_t available)
+{
+	uint64_t ceiling = available / 2;
+
+	if (ceiling < MIN_MEM_BYTES)
+		ceiling = MIN_MEM_BYTES;
+	if (asked <= ceiling)
+		return asked;
+	syslog(LOG_NOTICE,
+	       "pcap buffer: %u MB asked for, %u MB available: using %u MB\n",
+	       (unsigned)(asked >> 20), (unsigned)(available >> 20),
+	       (unsigned)(ceiling >> 20));
+	return (uint32_t)ceiling;
+}
+
 /*
  * Initialize the pcap buffer
  */
@@ -488,6 +509,7 @@ int pcap_buf_init(struct pcap_buf_config *config)
 	struct pcap_buf_config cfg;
 	struct pcap_storage s = { 0 };
 	uint32_t entry_capacity;
+	uint32_t asked;
 
 	/* duration_sec is a divisor; the trigger window must fit in it */
 	if (config && (config->duration_sec == 0 ||
@@ -496,16 +518,21 @@ int pcap_buf_init(struct pcap_buf_config *config)
 
 	if (config) {
 		cfg = *config;
+		asked = config->max_memory_bytes;
+		cfg.max_memory_bytes =
+		    pcap_buf_limit_memory(asked,
+		                          pcap_buf_get_available_memory());
 	} else {
 		/* Defaults: 10% of available memory, clamped */
 		uint64_t max_mem = pcap_buf_get_available_memory() / 10;
 
-		if (max_mem < PCAP_BUF_MIN_MEM_MB * 1024 * 1024)
-			max_mem = PCAP_BUF_MIN_MEM_MB * 1024 * 1024;
+		if (max_mem < MIN_MEM_BYTES)
+			max_mem = MIN_MEM_BYTES;
 		if (max_mem > PCAP_BUF_DEFAULT_MAX_MEM_MB * 1024 * 1024)
 			max_mem = PCAP_BUF_DEFAULT_MAX_MEM_MB * 1024 * 1024;
 
 		cfg.max_memory_bytes = max_mem;
+		asked = max_mem;
 		cfg.duration_sec = PCAP_BUF_DEFAULT_DURATION_SEC;
 		cfg.pre_trigger_sec = PCAP_BUF_DEFAULT_PRE_TRIGGER;
 		cfg.post_trigger_sec = PCAP_BUF_DEFAULT_POST_TRIGGER;
@@ -520,6 +547,7 @@ int pcap_buf_init(struct pcap_buf_config *config)
 	lock_both();
 	swap_storage_unlocked(&s);
 	buf.config = cfg;
+	buf.asked_memory_bytes = asked;
 	buf.state = PCAP_BUF_STATE_DISABLED;
 	buf.initialized = 1;
 	unlock_both();
@@ -975,6 +1003,7 @@ fail:
 int pcap_buf_set_config(struct pcap_buf_config *config)
 {
 	struct pcap_storage s = { 0 };
+	uint32_t max_mem = 0;
 	int resize;
 
 	if (!config || config->duration_sec == 0 ||
@@ -989,10 +1018,14 @@ int pcap_buf_set_config(struct pcap_buf_config *config)
 	}
 
 	resize = config->max_memory_bytes != 0 &&
-	         config->max_memory_bytes != buf.config.max_memory_bytes;
-	if (resize && alloc_storage(&s, config->max_memory_bytes) != 0) {
-		pthread_mutex_unlock(&cfg_lock);
-		return -1;
+	         config->max_memory_bytes != buf.asked_memory_bytes;
+	if (resize) {
+		max_mem = pcap_buf_limit_memory(config->max_memory_bytes,
+		                                pcap_buf_get_available_memory());
+		if (alloc_storage(&s, max_mem) != 0) {
+			pthread_mutex_unlock(&cfg_lock);
+			return -1;
+		}
 	}
 
 	pthread_mutex_lock(&pkt_lock);
@@ -1007,7 +1040,8 @@ int pcap_buf_set_config(struct pcap_buf_config *config)
 
 	if (resize) {
 		swap_storage_unlocked(&s);
-		buf.config.max_memory_bytes = config->max_memory_bytes;
+		buf.config.max_memory_bytes = max_mem;
+		buf.asked_memory_bytes = config->max_memory_bytes;
 	}
 
 	unlock_both();

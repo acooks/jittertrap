@@ -1,5 +1,4 @@
 #include <string.h>
-#include <assert.h>
 #include <jansson.h>
 
 #include "jt_message_types.h"
@@ -43,30 +42,36 @@ int jt_iface_list_unpacker(json_t *root, void **data)
 	json_t *params, *iface_array;
 	struct jt_iface_list *il;
 
+	/* From the other end of a websocket: refuse what is malformed */
 	params = json_object_get(root, "p");
-	assert(params);
-
 	iface_array = json_object_get(params, "ifaces");
-	assert(JSON_ARRAY == json_typeof(iface_array));
-	assert(0 < json_array_size(iface_array));
+	if (!json_is_array(iface_array) || json_array_size(iface_array) == 0)
+		return -1;
 
 	il = malloc(sizeof(struct jt_iface_list));
+	if (!il)
+		return -1;
 	il->count = json_array_size(iface_array);
-	assert(0 < il->count);
-
-	il->ifaces = malloc(il->count * MAX_IFACE_LEN);
+	il->ifaces = calloc(il->count, MAX_IFACE_LEN);
+	if (!il->ifaces)
+		goto unpack_fail;
 
 	int i;
 	for (i = 0; i < il->count; i++) {
 		json_t *s = json_array_get(iface_array, i);
-		assert(json_is_string(s));
-		assert(JSON_STRING == json_typeof(s));
+		if (!json_is_string(s))
+			goto unpack_fail;
 		snprintf(il->ifaces[i], MAX_IFACE_LEN - 1, "%s",
 		         json_string_value(s));
 	}
 
 	*data = il;
 	return 0;
+
+unpack_fail:
+	free(il->ifaces);
+	free(il);
+	return -1;
 }
 
 int jt_iface_list_packer(void *data, char **out)

@@ -3,7 +3,6 @@
 
 #include <stdint.h>
 #include <string.h>
-#include <assert.h>
 #include <jansson.h>
 #include <inttypes.h>
 
@@ -55,12 +54,14 @@ int jt_stats_unpacker(json_t *root, void **data)
 
 	struct jt_msg_stats *stats;
 
+	/* From the other end of a websocket: refuse what is malformed */
 	params = json_object_get(root, "p");
-	assert(params);
-	assert(JSON_OBJECT == json_typeof(params));
-	assert(0 < json_object_size(params));
+	if (!json_is_object(params))
+		return -1;
 
 	stats = malloc(sizeof(struct jt_msg_stats));
+	if (!stats)
+		return -1;
 
 	/* FIXME: this json_get_object() inteface sucks bricks,
 	 * but the unpack API doesn't seem to work right now (jansson-2.7). :(

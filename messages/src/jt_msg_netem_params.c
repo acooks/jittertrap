@@ -1,5 +1,4 @@
 #include <string.h>
-#include <assert.h>
 #include <jansson.h>
 
 #include "jt_message_types.h"
@@ -42,37 +41,35 @@ int jt_netem_params_unpacker(json_t *root, void **data)
 	json_t *params_token;
 	struct jt_msg_netem_params *params;
 
+	/* From the other end of a websocket: refuse what is malformed */
 	params_token = json_object_get(root, "p");
-
-	assert(JSON_OBJECT == json_typeof(params_token));
-	assert(0 < json_object_size(params_token));
+	if (!json_is_object(params_token))
+		return -1;
 
 	params = malloc(sizeof(struct jt_msg_netem_params));
+	if (!params)
+		return -1;
 
 	json_t *token = json_object_get(params_token, "iface");
 	if (!json_is_string(token)) {
-		assert(0);
 		goto cleanup_unpack_fail;
 	}
 	snprintf(params->iface, MAX_IFACE_LEN, "%s", json_string_value(token));
 
 	token = json_object_get(params_token, "delay");
 	if (!json_is_integer(token)) {
-		assert(0);
 		goto cleanup_unpack_fail;
 	}
 	params->delay = json_integer_value(token);
 
 	token = json_object_get(params_token, "jitter");
 	if (!json_is_integer(token)) {
-		assert(0);
 		goto cleanup_unpack_fail;
 	}
 	params->jitter = json_integer_value(token);
 
 	token = json_object_get(params_token, "loss");
 	if (!json_is_integer(token)) {
-		assert(0);
 		goto cleanup_unpack_fail;
 	}
 	params->loss = json_integer_value(token);
