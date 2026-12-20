@@ -379,12 +379,12 @@ int decode_icmp6(const struct hdr_icmp *packet, const uint8_t *end_of_packet,
 		pkt->flow_rec.flow.dport =
 		    (ICMP6_ECHO_REQUEST << 8) | packet->code;
 		pkt->flow_rec.flow.sport =
-		    ntohs(*(const uint16_t *)&(packet->hdr_data));
+		    ntohl(packet->hdr_data) >> 16;
 	} else if (packet->type == ICMP6_ECHO_REPLY) {
 		pkt->flow_rec.flow.sport =
 		    (ICMP6_ECHO_REPLY << 8) | packet->code;
 		pkt->flow_rec.flow.dport =
-		    ntohs(*(const uint16_t *)&(packet->hdr_data));
+		    ntohl(packet->hdr_data) >> 16;
 	} else {
 		/* Aggregate all other ICMPv6 types */
 		pkt->flow_rec.flow.sport = packet->type;

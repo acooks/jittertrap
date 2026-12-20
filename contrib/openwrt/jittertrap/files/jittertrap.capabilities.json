@@ -1,0 +1,27 @@
+{
+	"bounding": [
+		"CAP_NET_RAW",
+		"CAP_NET_ADMIN",
+		"CAP_SYS_NICE"
+	],
+	"effective": [
+		"CAP_NET_RAW",
+		"CAP_NET_ADMIN",
+		"CAP_SYS_NICE"
+	],
+	"ambient": [
+		"CAP_NET_RAW",
+		"CAP_NET_ADMIN",
+		"CAP_SYS_NICE"
+	],
+	"permitted": [
+		"CAP_NET_RAW",
+		"CAP_NET_ADMIN",
+		"CAP_SYS_NICE"
+	],
+	"inheritable": [
+		"CAP_NET_RAW",
+		"CAP_NET_ADMIN",
+		"CAP_SYS_NICE"
+	]
+}

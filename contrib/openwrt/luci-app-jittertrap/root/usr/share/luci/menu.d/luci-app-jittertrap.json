@@ -1,0 +1,14 @@
+{
+	"admin/services/jittertrap": {
+		"title": "JitterTrap",
+		"order": 90,
+		"action": {
+			"type": "view",
+			"path": "jittertrap/settings"
+		},
+		"depends": {
+			"acl": [ "luci-app-jittertrap" ],
+			"uci": { "jittertrap": true }
+		}
+	}
+}
