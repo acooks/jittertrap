@@ -134,8 +134,7 @@
   const rows = new Map(); /* group address -> its rows in the page */
   let nextId = 0;
   const model = createModel();
-  let latest = null; /* message, and */
-  let drawn = null;  /* the one on the page: not the same when paused */
+  let shown = null; /* the last message, or when paused the one from before */
 
   const isOpen = (row) => row.$toggle.attr('aria-expanded') === 'true';
 
@@ -167,7 +166,7 @@
       row.$toggle.attr('aria-expanded', open);
       row.$details.toggle(open);
       if (open) {
-        fillDetails(row, drawn.groups.find((g) => g.addr === addr));
+        fillDetails(row, shown.groups.find((g) => g.addr === addr));
       }
     });
     rows.set(addr, row);
@@ -177,11 +176,10 @@
   /* Rows stay the same elements from one message to the next, so that a click
    * or the keyboard focus isn't lost */
   const render = () => {
-    const p = latest;
+    const p = shown;
     const addrs = new Set(p.groups.map((g) => g.addr));
     let $last = null;
 
-    drawn = p;
     $('#mcast-off').toggle(!p.capturing);
     $('#mcast-on').toggle(p.capturing);
     $('#mcast-querier').text(formatQueriers(p.queriers));
@@ -219,32 +217,34 @@
     });
   };
 
+  const isVisible = (id) => $(id).is(':visible');
+
   my.mcast.processMsg = (p) => {
-    latest = model(p);
-    if ($('#mcastPanel').is(':visible') && !my.charts.isPaused()) {
+    const next = model(p);
+    /* When paused too, another interface's groups can't stay */
+    if (shown && my.charts.isPaused() && next.since_ms === shown.since_ms) {
+      return;
+    }
+    shown = next;
+    if (isVisible('#mcastPanel')) {
       render();
     }
   };
 
-  /* The interval is that of the charts: of no use when they aren't shown */
-  const updateInterval = () => {
-    $('#chopts_chartPeriod').prop('disabled',
-      !$('#tputPanel').is(':visible') && !$('#toptalkPanel').is(':visible'));
+  /* When what is visible may have changed */
+  const refresh = () => {
+    if (shown && isVisible('#mcastPanel')) {
+      render();
+    }
+    /* The interval is that of the charts: of no use when only this is shown */
+    $('#chopts_chartPeriod').prop('disabled', isVisible('#mcastPanel') &&
+      !isVisible('#tputPanel') && !isVisible('#toptalkPanel'));
   };
 
   $(document).ready(() => {
-    $('#showMcastPanel').on('shown.bs.tab', () => {
-      if (latest && !(drawn && my.charts.isPaused())) {
-        render();
-      }
-    });
-    $('#chartTabToggles a').on('shown.bs.tab', updateInterval);
-    /* On wide screens they are all shown */
-    $(window).on('resize', () => {
-      if ($('#chartsPanel').is(':visible')) {
-        updateInterval();
-      }
-    });
+    refresh(); /* Firefox keeps controls disabled when it reloads a page */
+    $(document).on('shown.bs.tab', refresh);
+    $(window).on('resize', refresh); /* on wide screens all are visible */
   });
 })(JT);
 /* End of jittertrap-mcast.js */
