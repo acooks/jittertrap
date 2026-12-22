@@ -276,27 +276,6 @@ static void heard_from(const struct mcast_table *t, struct mcast_member *m,
 	m->presumed_from = m->expires;
 }
 
-/* A host that isn't a member leaves, or blocks sources if there are any. If its
- * subscription ran out here, it was still there. When all such have left,
- * nothing is wrong any more. */
-static void late_leave(struct mcast_group *g, struct in_addr addr,
-                       unsigned int num_blocked)
-{
-	if (!g->ran_out || g->num_ended > MCAST_MAX_ENDED)
-		return;
-	for (unsigned int i = 0; i < g->num_ended; i++) {
-		if (g->ended[i].addr.s_addr != addr.s_addr)
-			continue;
-		if (num_blocked && (!g->ended[i].num_sources ||
-		                    num_blocked < g->ended[i].num_sources))
-			return; /* It still wants others */
-		g->ended[i] = g->ended[--g->num_ended];
-		if (!g->num_ended)
-			g->ran_out = 0;
-		return;
-	}
-}
-
 /* A v1 or v2 report: for every source */
 static void old_report(struct mcast_table *t, struct in_addr src,
                        const struct igmp_msg *msg, uint64_t now)
@@ -335,10 +314,6 @@ static void v3_record(struct mcast_table *t, struct in_addr src,
 	struct mcast_member *m = g ? find_member(g, src) : NULL;
 
 	if (!m) {
-		if (g && !rec->num_sources && rec->type == IGMP_TO_INCLUDE)
-			late_leave(g, src, 0);
-		if (g && rec->num_sources && rec->type == IGMP_BLOCK_OLD)
-			late_leave(g, src, rec->num_sources);
 		/* Leaving, or blocking a source, without having joined */
 		if (rec->type == IGMP_BLOCK_OLD ||
 		    ((rec->type == IGMP_IS_INCLUDE ||
@@ -518,8 +493,6 @@ void mcast_table_igmp(struct mcast_table *t, struct in_addr src,
 		m = g ? find_member(g, src) : NULL;
 		if (m)
 			remove_member(g, m);
-		else if (g)
-			late_leave(g, src, 0);
 		break;
 	case IGMP_REPORT:
 		if (msg->version < 3) {
@@ -568,28 +541,20 @@ void mcast_table_data(struct mcast_table *t, struct in_addr src,
 
 static void expire_group(struct mcast_group *g, uint64_t now)
 {
-	unsigned int num_ended = 0;
+	int ran_out = 0;
 
 	for (unsigned int i = 0; i < g->num_members;) {
-		const struct mcast_member *m = &g->members[i];
-
-		if (m->expires > now) {
+		if (g->members[i].expires <= now) {
+			ran_out |= !g->members[i].leaving;
+			remove_member(g, &g->members[i]);
+		} else {
 			i++;
-			continue;
 		}
-		/* Not those that may have been gone for long */
-		if (!m->leaving && m->expires <= m->presumed_from) {
-			if (num_ended < MCAST_MAX_ENDED)
-				g->ended[num_ended] = (struct mcast_ended_member){
-					m->addr, m->exclude ? 0 : m->num_sources };
-			num_ended++;
-		}
-		remove_member(g, &g->members[i]);
 	}
-	if (num_ended && !g->num_members) {
-		g->num_ended = num_ended;
+	if (ran_out && !g->num_members)
 		g->ran_out = now;
-	}
+	else if (g->ran_out && now - g->ran_out >= MCAST_RAN_OUT_KEEP_MS)
+		g->ran_out = 0;
 	for (unsigned int i = 0; i < g->num_senders;) {
 		if (now - g->senders[i].last_packet >= MCAST_SENDER_TIMEOUT_MS)
 			g->senders[i] = g->senders[--g->num_senders];
@@ -648,9 +613,7 @@ void mcast_table_expire(struct mcast_table *t, uint64_t now)
 			/* Those left out would have expired too */
 			if (!mcast_table_is_incomplete(t, now))
 				g->members_left_out = 0;
-			if (is_ended(g) &&
-			    (!g->ran_out ||
-			     now - g->ran_out >= MCAST_RAN_OUT_KEEP_MS)) {
+			if (is_ended(g) && !g->ran_out) {
 				remove_group(t, link);
 				continue;
 			}

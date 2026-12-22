@@ -597,49 +597,17 @@ static void test_several_slow(void)
 	}
 }
 
-/* A host leaves after its subscription ran out here */
-static void test_late_leave(void)
+/* It's not told forever, though the stream goes on */
+static void test_ran_out_long_ago(void)
 {
-	for (int version = 2; version <= 3; version++) {
-		old(B, IGMP_REPORT, 2, G, version * 1000 * SEC);
-		mcast_table_expire(t, (version * 1000 + 300) * SEC);
-		assert(ran_out());
-		if (version == 2)
-			old(B, IGMP_LEAVE, 2, G, 2301 * SEC);
-		else
-			v3(B, IGMP_TO_INCLUDE, G, NULL, 3301 * SEC);
-		assert(!ran_out());
-	}
-
-	/* Another is still there */
-	old(A, IGMP_REPORT, 2, G, 5000 * SEC);
-	old(B, IGMP_REPORT, 2, G, 5000 * SEC);
-	mcast_table_expire(t, 5300 * SEC);
-	old(B, IGMP_LEAVE, 2, G, 5301 * SEC);
-	old(B, IGMP_LEAVE, 2, G, 5301 * SEC); /* seen twice */
-	assert(ran_out());
-	old(A, IGMP_LEAVE, 2, G, 5302 * SEC);
-	assert(!ran_out());
-
-	/* A vanished long before, and won't leave */
-	v3(A, IGMP_TO_EXCLUDE, G, NULL, 5400 * SEC);
-	v3(B, IGMP_TO_EXCLUDE, G, NULL, 5500 * SEC);
-	mcast_table_expire(t, 5670 * SEC);
-	mcast_table_expire(t, 5770 * SEC);
-	assert(ran_out());
-	v3(B, IGMP_TO_INCLUDE, G, NULL, 5771 * SEC);
-	assert(!ran_out());
-
-	v3(B, IGMP_ALLOW_NEW, "232.1.1.1", A, 6000 * SEC);
-	v3(B, IGMP_ALLOW_NEW, "232.1.1.2", A, 6000 * SEC);
-	v3(B, IGMP_ALLOW_NEW, "232.1.1.2", "10.0.0.9", 6000 * SEC);
-	mcast_table_expire(t, 6300 * SEC);
-	assert(mcast_table_find(t, ip("232.1.1.1"))->ran_out);
-	v3(B, IGMP_BLOCK_OLD, "232.1.1.1", A, 6301 * SEC);
-	assert(!mcast_table_find(t, ip("232.1.1.1"))->ran_out);
-	/* It still wants the other source */
-	v3(B, IGMP_BLOCK_OLD, "232.1.1.2", A, 6301 * SEC);
-	assert(mcast_table_find(t, ip("232.1.1.2"))->ran_out);
+	old(B, IGMP_REPORT, 2, G, 1 * SEC);
+	mcast_table_expire(t, 300 * SEC);
+	old(B, IGMP_LEAVE, 2, G, 301 * SEC); /* too late */
+	mcast_table_data(t, ip(A), ip(G), 100, 890 * SEC);
+	mcast_table_expire(t, 899 * SEC);
+	assert(ran_out() && problems(899 * SEC).none);
+	mcast_table_expire(t, 900 * SEC);
+	assert(!ran_out() && !problems(900 * SEC).none);
 }
 
 /* As above, but the one in charge is gone, and the other takes over */
@@ -677,7 +645,7 @@ int main(void)
 	                          test_several_queriers, test_failover,
 	                          test_several_at_odds, test_querier_restarts,
 	                          test_three_queriers, test_several_slow,
-	                          test_late_leave,
+	                          test_ran_out_long_ago,
 	                          test_several_on_a_bridge, test_ended_groups,
 	                          test_ended_group_is_forgotten, test_weight };
 

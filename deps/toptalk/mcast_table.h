@@ -40,8 +40,8 @@
 #define MCAST_MIN_LIFETIME_MS 10000
 #define MCAST_MAX_LIFETIME_MS 3600000
 
-/* A group whose last subscription ran out is kept this long without a sender, to
- * tell why the stream stopped */
+/* That a group's last subscription ran out is told for this long, also when it
+ * has no sender any more: it may be why the stream stopped */
 #define MCAST_RAN_OUT_KEEP_MS 600000
 
 /* A querier that asked before, and didn't tell how often, isn't missed until
@@ -81,24 +81,14 @@ struct mcast_sender {
 	uint64_t last_packet;
 };
 
-/* A member whose subscription ran out */
-struct mcast_ended_member {
-	struct in_addr addr;
-	uint8_t num_sources; /* If it wanted only those; else 0 */
-};
-
-#define MCAST_MAX_ENDED 8 /* per group; if there are more, they aren't kept */
-
 struct mcast_group {
 	struct in_addr addr;
 	struct mcast_member *members;
 	unsigned int num_members;
 	int members_left_out; /* There was no room for some, which may be there */
-	uint64_t ran_out; /* When the last members' subscriptions did, without
-	                   * them leaving. 0: they didn't, or there are new
-	                   * members, or they have left since */
-	struct mcast_ended_member ended[MCAST_MAX_ENDED]; /* These did */
-	unsigned int num_ended; /* May be more than fit */
+	uint64_t ran_out; /* When the last member's subscription did, without a
+	                   * leave before. 0: it didn't, or that is long ago,
+	                   * or there are new members */
 	struct mcast_sender *senders;
 	unsigned int num_senders;
 	uint64_t packets; /* of all senders, forgotten ones too */
