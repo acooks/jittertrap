@@ -44,7 +44,7 @@ jobs:
     name: Check version
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
 
     - name: VERSION, the package versions and the tag agree
       run: |
@@ -95,14 +95,14 @@ jobs:
     - name: Install git
       run: apt-get update && apt-get install -y --no-install-recommends git ca-certificates
 
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
       with:
         submodules: recursive
 
     - name: Build and smoke-test the package
       run: scripts/build-deb.sh dist
 
-    - uses: actions/upload-artifact@v4
+    - uses: actions/upload-artifact@v7
       with:
         name: deb-${{ matrix.distro.name }}-${{ matrix.arch }}
         path: dist/*.deb
@@ -128,14 +128,14 @@ jobs:
     - name: Install git
       run: dnf -y install git
 
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
       with:
         submodules: recursive
 
     - name: Build and smoke-test the package
       run: scripts/build-rpm.sh dist
 
-    - uses: actions/upload-artifact@v4
+    - uses: actions/upload-artifact@v7
       with:
         name: rpm-${{ matrix.distro.name }}-${{ matrix.arch }}
         path: dist/*.rpm
@@ -154,7 +154,7 @@ jobs:
     steps:
     # Checked out on the runner, not in the container: JavaScript actions
     # don't run in Alpine containers on arm64.
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
       with:
         submodules: recursive
 
@@ -163,7 +163,7 @@ jobs:
         docker run --rm -v "$PWD:/src" -w /src alpine:${{ matrix.release }}
         scripts/build-apk.sh dist
 
-    - uses: actions/upload-artifact@v4
+    - uses: actions/upload-artifact@v7
       with:
         name: apk-alpine${{ matrix.release }}-${{ matrix.arch }}
         path: dist/*.apk
@@ -181,7 +181,7 @@ jobs:
         arch: [x86_64, aarch64_generic, mips_24kc, arm_cortex-a7_neon-vfpv4]
 
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
 
     # The SDK runs as its own user, which must be able to write the packages.
     # luci-app-jittertrap is the same for every CPU: build it once.
@@ -192,7 +192,7 @@ jobs:
           -e JT_LUCI=${{ matrix.arch == 'x86_64' && 1 || 0 }} \
           openwrt/sdk:${{ matrix.arch }}-$OPENWRT_SDK /src/scripts/build-openwrt.sh /out
 
-    - uses: actions/upload-artifact@v4
+    - uses: actions/upload-artifact@v7
       with:
         name: openwrt-${{ matrix.arch }}
         path: dist/*.apk
@@ -206,10 +206,10 @@ jobs:
     permissions:
       contents: write
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
 
     # Every artifact of this workflow is a package.
-    - uses: actions/download-artifact@v4
+    - uses: actions/download-artifact@v8
       with:
         merge-multiple: true
         path: dist
