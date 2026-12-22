@@ -20,6 +20,7 @@ MESSAGEHEADERS = \
  ../messages/include/jt_message_types.h \
  ../messages/include/jt_messages.h \
  ../messages/include/jt_msg_stats.h \
+ ../messages/include/jt_msg_mcast.h \
  ../messages/include/jt_msg_list_ifaces.h \
  ../messages/include/jt_msg_select_iface.h \
  ../messages/include/jt_msg_netem_params.h \

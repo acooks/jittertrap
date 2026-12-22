@@ -88,6 +88,7 @@ SOURCES = \
  slist.c \
  intervals_user.c \
  pcap_buffer.c \
+ mcast_msg.c \
  capabilities.c \
  ws_origin.c \
  webrtc_bridge.c \
@@ -118,6 +119,7 @@ HEADERS = \
  sample_buf.h \
  slist.h \
  pcap_buffer.h \
+ mcast_msg.h \
  capabilities.h \
  ws_origin.h \
  webrtc_bridge.h \
@@ -145,6 +147,7 @@ OBJECTS += netem.o
 OBJECTS += slist.o
 OBJECTS += intervals_user.o
 OBJECTS += pcap_buffer.o
+OBJECTS += mcast_msg.o
 OBJECTS += capabilities.o
 OBJECTS += ws_origin.o
 OBJECTS += webrtc_bridge.o
@@ -156,6 +159,7 @@ MESSAGEHEADERS = \
  ../messages/include/jt_message_types.h \
  ../messages/include/jt_messages.h \
  ../messages/include/jt_msg_stats.h \
+ ../messages/include/jt_msg_mcast.h \
  ../messages/include/jt_msg_list_ifaces.h \
  ../messages/include/jt_msg_select_iface.h \
  ../messages/include/jt_msg_netem_params.h \
@@ -289,6 +293,9 @@ test-slist: test_slist.c slist.o
 test-pcap: test_pcap_buffer.c pcap_buffer.o
 	$(CC) -o test-pcap test_pcap_buffer.c pcap_buffer.o $(CFLAGS) -O0 $(DEFINES) -lpcap -lpthread
 
+test-mcast-msg: test_mcast_msg.c mcast_msg.o $(TOPTALK_LIB) $(MESSAGES)
+	$(CC) -o test-mcast-msg test_mcast_msg.c mcast_msg.o $(TOPTALK_LIB) $(MESSAGES) $(INCLUDES) $(CFLAGS) -O0 $(DEFINES) $$(pkg-config --libs jansson) -lz
+
 test-rtp-frame: test_rtp_frame.c rtp_frame.o
 	$(CC) -o test-rtp-frame test_rtp_frame.c rtp_frame.o $(CFLAGS) -O0 $(DEFINES)
 
@@ -299,12 +306,13 @@ test-ws-origin: test_ws_origin.c ws_origin.o
 	$(CC) -o test-ws-origin test_ws_origin.c ws_origin.o $(CFLAGS) -O0 $(DEFINES)
 
 .PHONY: test
-test: test-mq test-mq-mt test-multi-mq test-slist test-pcap test-ws-origin test-rtp-frame test-rtp-reorder
+test: test-mq test-mq-mt test-multi-mq test-slist test-pcap test-mcast-msg test-ws-origin test-rtp-frame test-rtp-reorder
 	./test-mq >/dev/null
 	./test-mq-mt
 	./test-multi-mq >/dev/null
 	./test-slist
 	./test-pcap
+	./test-mcast-msg
 	./test-ws-origin
 	./test-rtp-frame
 	./test-rtp-reorder
@@ -349,6 +357,12 @@ test-malformed-messages: jt-server check-caps
 test-capture-thread: jt-server check-caps
 	python3 ./test-capture-thread.py --binary ./jt-server
 
+# Integration test: multicast groups on the interface reach the clients. Same
+# runtime requirements as test-iface-recovery.
+.PHONY: test-mcast
+test-mcast: jt-server check-caps
+	python3 ./test-mcast.py --binary ./jt-server
+
 # Integration test: a client's video viewers are its own, and only it gets the
 # replies about them. Same runtime requirements as test-iface-recovery.
 .PHONY: test-webrtc-clients
@@ -391,12 +405,13 @@ SANITIZER_FLAGS = -fsanitize=address -fno-omit-frame-pointer -g -O1
 test-asan: clean
 	@echo "Building and running tests with AddressSanitizer..."
 	$(MAKE) CFLAGS="$(CFLAGS) $(SANITIZER_FLAGS)" LDFLAGS="$(LDFLAGS) $(SANITIZER_FLAGS)" \
-		test-mq test-mq-mt test-multi-mq test-slist test-pcap test-ws-origin test-rtp-frame test-rtp-reorder
+		test-mq test-mq-mt test-multi-mq test-slist test-pcap test-mcast-msg test-ws-origin test-rtp-frame test-rtp-reorder
 	ASAN_OPTIONS=detect_leaks=0 ./test-mq >/dev/null
 	ASAN_OPTIONS=detect_leaks=0 ./test-mq-mt
 	ASAN_OPTIONS=detect_leaks=0 ./test-multi-mq >/dev/null
 	ASAN_OPTIONS=detect_leaks=0 ./test-slist
 	ASAN_OPTIONS=detect_leaks=0 ./test-pcap
+	ASAN_OPTIONS=detect_leaks=0 ./test-mcast-msg
 	ASAN_OPTIONS=detect_leaks=0 ./test-ws-origin
 	ASAN_OPTIONS=detect_leaks=0 ./test-rtp-frame
 	ASAN_OPTIONS=detect_leaks=0 ./test-rtp-reorder
@@ -405,5 +420,5 @@ test-asan: clean
 .PHONY: clean
 clean:
 	rm $(PROG) $(PROG).install .pkglibdir *.o || true
-	rm test-mq test-mq-mt test-multi-mq test-pcap test-ws-origin test-rtp-frame test-rtp-reorder bench-mq-mt || true
+	rm test-mq test-mq-mt test-multi-mq test-pcap test-mcast-msg test-ws-origin test-rtp-frame test-rtp-reorder bench-mq-mt || true
 	rm *.gcno *.gcov *.gcda || true

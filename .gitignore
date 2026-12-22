@@ -18,6 +18,7 @@ server/.pkglibdir
 server/test-mq
 server/test-mq-mt
 server/test-multi-mq
+server/test-mcast-msg
 server/test-pcap
 server/test-slist
 server/test-ws-origin

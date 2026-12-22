@@ -1,4 +1,5 @@
 #include <stdio.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 #include <assert.h>
@@ -216,6 +217,50 @@ static void test_toptalk_max_flows(void)
 	assert(unpack_flows(MAX_FLOWS + 10) == 0);
 }
 
+/* The biggest multicast message there can be must fit in one to a client */
+static void test_mcast_max_size(void)
+{
+	static struct jt_msg_mcast m;
+	const char *addr = "255.255.255.255";
+	char *s;
+
+	m.total_groups = INT_MAX;
+	m.dropped = INT64_MAX;
+	m.num_queriers = JT_MCAST_MAX_QUERIERS;
+	m.num_groups = JT_MCAST_MAX_GROUPS;
+	m.num_members = JT_MCAST_MAX_MEMBERS;
+	m.num_senders = JT_MCAST_MAX_SENDERS;
+	for (int i = 0; i < JT_MCAST_MAX_QUERIERS; i++) {
+		m.queriers[i] = (struct jt_mcast_querier){
+			.version = 3, .interval_s = 31744, .seen_gap_s = 99999,
+			.max_resp_ms = 3174400, .left_s = 3600 };
+		strcpy(m.queriers[i].addr, addr);
+	}
+	for (int i = 0; i < JT_MCAST_MAX_GROUPS; i++) {
+		m.groups[i].total_members = m.groups[i].total_senders = 999;
+		strcpy(m.groups[i].addr, addr);
+	}
+	m.groups[0].num_members = JT_MCAST_MAX_MEMBERS;
+	m.groups[0].num_senders = JT_MCAST_MAX_SENDERS;
+	for (int i = 0; i < JT_MCAST_MAX_MEMBERS; i++) {
+		m.members[i].version = 3;
+		m.members[i].left_s = 3600;
+		m.members[i].num_sources = JT_MCAST_MAX_SOURCES;
+		strcpy(m.members[i].addr, addr);
+		for (int k = 0; k < JT_MCAST_MAX_SOURCES; k++)
+			strcpy(m.members[i].sources[k], addr);
+	}
+	for (int i = 0; i < JT_MCAST_MAX_SENDERS; i++) {
+		m.senders[i].packets = m.senders[i].bytes = INT64_MAX;
+		m.senders[i].idle_s = 99;
+		strcpy(m.senders[i].addr, addr);
+	}
+	assert(jt_mcast_packer(&m, &s) == 0);
+	printf("biggest multicast message: %zu bytes\n", strlen(s));
+	assert(strlen(s) < 65536); /* MAX_JSON_MSG_LEN */
+	free(s);
+}
+
 /* Compressed messages read back as they were; bad frames don't read */
 static void test_ws_compress(void)
 {
@@ -358,6 +403,9 @@ int main(void)
 
 	printf("testing malformed toptalk messages...\n");
 	test_toptalk_malformed();
+
+	printf("testing the biggest multicast message...\n");
+	test_mcast_max_size();
 
 	printf("testing malformed messages...\n");
 	test_malformed_messages(jt_msg_types_s2c);

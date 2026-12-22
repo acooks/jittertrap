@@ -1079,6 +1079,22 @@ int jt_srv_is_ready(void)
 }
 
 /* Counter for periodic pcap status updates */
+/* The ticks are more frequent the more clients there are */
+static void send_mcast_each_second(void)
+{
+	static struct jt_msg_mcast msg; /* too big for the stack */
+	static time_t last;
+	struct timespec now;
+
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	if (now.tv_sec == last)
+		return;
+	last = now.tv_sec;
+
+	tt_thread_get_mcast(&msg);
+	jt_srv_send(JT_MSG_MCAST_V1, &msg);
+}
+
 static int pcap_status_tick = 0;
 #define PCAP_STATUS_INTERVAL 100  /* Send pcap status every 100 ticks (~1s) */
 
@@ -1103,6 +1119,7 @@ int jt_server_tick(void)
 		/* queue a stats msg (if there is one) */
 		jt_srv_send_stats();
 		jt_srv_send_tt();
+		send_mcast_each_second();
 
 		/* Periodically send pcap status and check WebRTC viewer timeouts */
 		pcap_status_tick++;

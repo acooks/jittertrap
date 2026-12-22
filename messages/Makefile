@@ -7,6 +7,7 @@ DEFINES = -DMAX_IFACE_LEN=$(MAX_IFACE_LEN)
 SOURCES = \
  src/jt_msg_stats.c \
  src/jt_msg_toptalk.c \
+ src/jt_msg_mcast.c \
  src/jt_msg_list_ifaces.c \
  src/jt_msg_select_iface.c \
  src/jt_msg_netem_params.c \
@@ -22,6 +23,7 @@ HEADERS = \
  include/jt_message_types.h \
  include/jt_msg_stats.h \
  include/jt_msg_toptalk.h \
+ include/jt_msg_mcast.h \
  include/jt_msg_list_ifaces.h \
  include/jt_msg_select_iface.h \
  include/jt_msg_netem_params.h \
@@ -34,6 +36,7 @@ HEADERS = \
 
 OBJECTS += jt_msg_stats.o
 OBJECTS += jt_msg_toptalk.o
+OBJECTS += jt_msg_mcast.o
 OBJECTS += jt_msg_list_ifaces.o
 OBJECTS += jt_msg_select_iface.o
 OBJECTS += jt_msg_netem_params.o
