@@ -89,19 +89,12 @@ static void share_places(struct jt_msg_mcast *m)
 	} while (given);
 }
 
-static void fill_group(struct jt_mcast_group *out, const struct mcast_group *g,
-                       uint64_t now)
+static void fill_group(struct jt_mcast_group *out, const struct mcast_group *g)
 {
 	addr_str(g->addr, out->addr);
 	out->total_members = (int)g->num_members;
 	out->total_senders = (int)g->num_senders;
 	out->bytes = (int64_t)g->bytes;
-	for (unsigned int i = 0; i < g->num_members; i++) {
-		int left_s = seconds(now, g->members[i].expires);
-
-		if (left_s > out->left_s)
-			out->left_s = left_s;
-	}
 }
 
 /* Those of its members and senders there is a place for */
@@ -148,7 +141,7 @@ void mcast_msg_fill(struct jt_msg_mcast *m, const struct mcast_table *t,
 	qsort(groups, (size_t)m->total_groups, sizeof(groups[0]), by_addr);
 	m->num_groups = min(m->total_groups, JT_MCAST_MAX_GROUPS);
 	for (int i = 0; i < m->num_groups; i++)
-		fill_group(&m->groups[i], groups[i], now);
+		fill_group(&m->groups[i], groups[i]);
 	share_places(m);
 	for (int i = 0; i < m->num_groups; i++)
 		fill_group_lists(m, &m->groups[i], groups[i], now);

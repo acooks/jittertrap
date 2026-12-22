@@ -1,12 +1,33 @@
-/* jittertrap-mcast.js - the Multicast tab: groups with their senders and
+/* jittertrap-mcast.js - the Multicast view: groups with their senders and
  * subscribers, from the server's mcast messages, one each second. */
 
 /* global JT:true */
+/* global d3 */
 
 ((my) => {
   'use strict';
 
   my.mcast = {};
+
+  /* Those often seen on any network */
+  const GROUP_NAMES = {
+    '224.0.0.251': 'mDNS',
+    '224.0.0.252': 'LLMNR',
+    '224.0.1.1': 'NTP',
+    '224.0.1.129': 'PTP',
+    '224.2.127.254': 'SAP',
+    '239.255.255.250': 'SSDP',
+    '239.255.255.255': 'SAP',
+  };
+
+  /* As in Top Talkers */
+  const formatBitrate = (bps) => d3.format('.2s')(bps) + 'bps';
+
+  /* The only one's address, or how many there are. Not all are in the list. */
+  const formatHosts = (list, total) =>
+    total === 0 ? 'none' :
+    total === 1 && list.length ? list[0].addr :
+    total + (total === 1 ? ' host' : ' hosts');
 
   const formatTime = (s) =>
     s < 60 ? s + ' s' : Math.floor(s / 60) + ' min' + (s % 60 ? ' ' + s % 60 + ' s' : '');
@@ -34,7 +55,7 @@
   };
 
   /**
-   * Turns mcast messages into what the tab shows. They have counts since each
+   * Turns mcast messages into what the view shows. They have counts since each
    * group and sender was first seen: the rates are from this message and the
    * last, by the server's clock, as messages can be held up on the way.
    */
@@ -69,7 +90,7 @@
   };
 
   /* For the tests */
-  my.mcast.internals = { formatTime, formatSources, formatQueriers, createModel };
+  my.mcast.internals = { formatTime, formatHosts, formatSources, formatQueriers, createModel };
 
   /* All text is set as text, never parsed as HTML */
   const cell = (text, className) => $('<td>').text(text).addClass(className || '');
@@ -92,30 +113,29 @@
 
   const details = (g) => {
     const senders = g.senders.map((s) => $('<tr>').append(
-      cell(s.addr), cell(s.bps === null ? '' : my.formatBitrate(s.bps)),
+      cell(s.addr), cell(s.bps === null ? '' : formatBitrate(s.bps)),
       cell(s.packets.toLocaleString()),
       cell(s.idle_s > 1 ? formatTime(s.idle_s) + ' ago' : 'now')));
 
     const members = g.members.map((m) => $('<tr>').append(
-      cell(m.addr), cell('IGMPv' + m.version), cell(formatSources(m)),
+      cell(m.addr), cell('IGMPv' + m.version), cell(formatSources(m), 'mcast-wants'),
       cell(formatTime(m.left_s)),
       cell(m.presumed ? 'not heard from lately' : '', 'text-muted').attr('title',
         m.presumed ? 'With IGMPv1 and v2, a host keeps quiet when another ' +
                      'answers the querier. It may also have left.' : null)));
 
-    return $('<div class="row">').append(
-      $('<div class="col-lg-5">').append(table(
-        g.total_senders ? 'Senders' : 'No senders',
-        ['Address', 'Rate', 'Packets', 'Last packet'], senders, g.total_senders)),
-      $('<div class="col-lg-7">').append(table(
-        g.total_members ? 'Subscribers' : 'No subscribers seen',
-        ['Address', 'Version', 'Wants', 'Expires in', ''], members, g.total_members)));
+    return $('<div class="mcast-lists">').append(
+      table(g.total_senders ? 'Senders' : 'No senders seen',
+            ['Address', 'Rate', 'Packets', 'Last packet'], senders, g.total_senders),
+      table(g.total_members ? 'Subscribers' : 'No subscribers seen',
+            ['Address', 'Version', 'Wants', 'Expires in', ''], members, g.total_members));
   };
 
   const rows = new Map(); /* group address -> its rows in the page */
   let nextId = 0;
   const model = createModel();
-  let shown = null;
+  let latest = null; /* message, and */
+  let drawn = null;  /* the one on the page: not the same when paused */
 
   const isOpen = (row) => row.$toggle.attr('aria-expanded') === 'true';
 
@@ -133,11 +153,13 @@
     const row = {
       $toggle: $('<button type="button" class="btn btn-link btn-sm mcast-toggle">')
         .attr({ 'aria-expanded': 'false', 'aria-controls': id }).text(addr),
-      $senders: $('<td>'), $members: $('<td>'), $rate: $('<td>'), $left: $('<td>'),
-      $detailsCell: $('<td colspan="5">'),
+      $senders: $('<td>'), $members: $('<td>'), $rate: $('<td class="text-right">'),
+      $detailsCell: $('<td colspan="4">'),
     };
-    row.$main = $('<tr>').append($('<td>').append(row.$toggle),
-      row.$senders, row.$members, row.$rate, row.$left);
+    row.$main = $('<tr>').append(
+      $('<td>').append(row.$toggle,
+                       $('<span class="mcast-name text-muted">').text(GROUP_NAMES[addr] || '')),
+      row.$senders, row.$members, row.$rate);
     row.$details = $('<tr class="mcast-details">').attr('id', id)
       .append(row.$detailsCell).hide();
     row.$toggle.on('click', () => {
@@ -145,7 +167,7 @@
       row.$toggle.attr('aria-expanded', open);
       row.$details.toggle(open);
       if (open) {
-        fillDetails(row, shown.groups.find((g) => g.addr === addr));
+        fillDetails(row, drawn.groups.find((g) => g.addr === addr));
       }
     });
     rows.set(addr, row);
@@ -155,14 +177,14 @@
   /* Rows stay the same elements from one message to the next, so that a click
    * or the keyboard focus isn't lost */
   const render = () => {
-    const p = shown;
+    const p = latest;
     const addrs = new Set(p.groups.map((g) => g.addr));
     let $last = null;
 
+    drawn = p;
     $('#mcast-off').toggle(!p.capturing);
     $('#mcast-on').toggle(p.capturing);
     $('#mcast-querier').text(formatQueriers(p.queriers));
-    $('#mcast-count').text(p.total_groups);
     $('#mcast-table').toggle(p.groups.length > 0);
     $('#mcast-none').toggle(p.groups.length === 0);
     $('#mcast-incomplete').toggle(p.incomplete);
@@ -188,10 +210,9 @@
         }
       }
       $last = row.$details;
-      setText(row.$senders, g.total_senders);
-      setText(row.$members, g.total_members);
-      setText(row.$rate, g.bps === null ? '' : my.formatBitrate(g.bps));
-      setText(row.$left, g.total_members ? formatTime(g.left_s) : '');
+      setText(row.$senders, formatHosts(g.senders, g.total_senders));
+      setText(row.$members, formatHosts(g.members, g.total_members));
+      setText(row.$rate, g.bps === null ? '' : formatBitrate(g.bps));
       if (isOpen(row)) {
         fillDetails(row, g);
       }
@@ -199,16 +220,29 @@
   };
 
   my.mcast.processMsg = (p) => {
-    shown = model(p);
-    if ($('#mcastPanel').hasClass('active')) {
+    latest = model(p);
+    if ($('#mcastPanel').is(':visible') && !my.charts.isPaused()) {
       render();
     }
   };
 
+  /* The interval is that of the charts: of no use when they aren't shown */
+  const updateInterval = () => {
+    $('#chopts_chartPeriod').prop('disabled',
+      !$('#tputPanel').is(':visible') && !$('#toptalkPanel').is(':visible'));
+  };
+
   $(document).ready(() => {
-    $('a[data-toggle="tab"][href="#mcastPanel"]').on('shown.bs.tab', () => {
-      if (shown) {
+    $('#showMcastPanel').on('shown.bs.tab', () => {
+      if (latest && !(drawn && my.charts.isPaused())) {
         render();
+      }
+    });
+    $('#chartTabToggles a').on('shown.bs.tab', updateInterval);
+    /* On wide screens they are all shown */
+    $(window).on('resize', () => {
+      if ($('#chartsPanel').is(':visible')) {
+        updateInterval();
       }
     });
   });

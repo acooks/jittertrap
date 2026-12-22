@@ -196,6 +196,7 @@
 
   /* Export "public" functions */
   my.charts.toggleStopStartGraph = toggleStopStartGraph;
+  my.charts.isPaused = () => !drawIntervalID;
   my.charts.getChartPeriod = getChartPeriod;
   my.charts.setChartPeriod = setChartPeriod;
   my.charts.resetChart = resetChart;

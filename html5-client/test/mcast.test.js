@@ -1,4 +1,4 @@
-/* What the Multicast tab makes of the server's messages */
+/* What the Multicast view makes of the server's messages */
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert');
@@ -9,7 +9,7 @@ const vm = require('vm');
 const file = path.join(__dirname, '../src/js/jittertrap-mcast.js');
 const ctx = vm.createContext({ JT: {}, $: () => ({ ready() {} }), document: {} });
 vm.runInContext(fs.readFileSync(file, 'utf8'), ctx, { filename: file });
-const { formatTime, formatSources, formatQueriers, createModel } = ctx.JT.mcast.internals;
+const { formatTime, formatHosts, formatSources, formatQueriers, createModel } = ctx.JT.mcast.internals;
 
 const message = (time_ms, bytes, senders, since_ms = 500) => ({
   capturing: true, queriers: [], time_ms, since_ms,
@@ -45,6 +45,11 @@ test('no rate across captures', () => {
 test('text', () => {
   assert.strictEqual(formatTime(59), '59 s');
   assert.strictEqual(formatTime(260), '4 min 20 s');
+
+  assert.strictEqual(formatHosts([], 0), 'none');
+  assert.strictEqual(formatHosts([{ addr: 'a' }], 1), 'a');
+  assert.strictEqual(formatHosts([], 1), '1 host'); /* not in the message */
+  assert.strictEqual(formatHosts([{ addr: 'a' }], 7), '7 hosts');
 
   const wants = (exclude, sources, more_sources) => formatSources({ exclude, sources, more_sources });
   assert.strictEqual(wants(true, [], false), 'any sender');

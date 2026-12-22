@@ -47,8 +47,7 @@ struct jt_mcast_group {
 	char addr[INET_ADDRSTRLEN];
 	int total_members; /* Those that didn't fit in the message included */
 	int total_senders;
-	int64_t bytes;     /* Of all senders, and */
-	int left_s;        /* until the last member expires. 0: no members */
+	int64_t bytes;     /* Of all senders */
 	int num_members;   /* In the message: its part of members below, which */
 	int num_senders;   /* are in the order of the groups. Senders too. */
 };

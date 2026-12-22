@@ -49,7 +49,7 @@ static void test_one(void)
 	/* In order of address */
 	assert(!strcmp(m.groups[0].addr, "239.1.1.1"));
 	assert(m.groups[0].num_senders == 1 && m.groups[0].num_members == 0);
-	assert(m.groups[0].bytes == 100 && m.groups[0].left_s == 0);
+	assert(m.groups[0].bytes == 100);
 	assert(m.senders[0].bytes == 100 && m.senders[0].idle_s == 60);
 	assert(m.groups[1].num_members == 1 && m.members[0].left_s == 200);
 	assert(m.members[0].exclude && !m.members[0].presumed);
@@ -73,7 +73,6 @@ static void test_full(void)
 	assert(m.num_members == JT_MCAST_MAX_MEMBERS);
 	for (int i = 0; i < m.num_groups; i++) {
 		assert(m.groups[i].total_members == (i < 2 ? 100 : 1));
-		assert(m.groups[i].left_s == 260);
 		/* One place each while there are any */
 		assert(m.groups[i].num_members == (i < JT_MCAST_MAX_MEMBERS));
 		members += m.groups[i].num_members;
