@@ -94,7 +94,21 @@ static void no_room(struct mcast_table *t, uint64_t now)
 	t->incomplete_until = now + mcast_table_membership_ms(t);
 }
 
-/* Those that are kept only to tell that their subscriptions ran out */
+/* Whether it's kept only to tell that its subscriptions ran out, if at all */
+static int is_ended(const struct mcast_group *g)
+{
+	return !g->num_members && !g->num_senders;
+}
+
+static void remove_group(struct mcast_table *t, struct mcast_group **link)
+{
+	struct mcast_group *g = *link;
+
+	*link = g->next;
+	free_group(g);
+	t->num_groups--;
+}
+
 static void drop_ended_groups(struct mcast_table *t)
 {
 	t->num_ended = 0;
@@ -102,15 +116,10 @@ static void drop_ended_groups(struct mcast_table *t)
 		struct mcast_group **link = &t->buckets[i];
 
 		while (*link) {
-			struct mcast_group *g = *link;
-
-			if (g->num_members || g->num_senders) {
-				link = &g->next;
-				continue;
-			}
-			*link = g->next;
-			free_group(g);
-			t->num_groups--;
+			if (is_ended(*link))
+				remove_group(t, link);
+			else
+				link = &(*link)->next;
 		}
 	}
 }
@@ -215,7 +224,7 @@ static struct mcast_member *add_member(struct mcast_table *t,
 	m = &g->members[g->num_members++];
 	memset(m, 0, sizeof(*m));
 	m->addr = addr;
-	g->ran_out = 0;
+	g->ran_out = g->num_ran_out = 0;
 	return m;
 }
 
@@ -267,6 +276,14 @@ static void heard_from(const struct mcast_table *t, struct mcast_member *m,
 	m->presumed_from = m->expires;
 }
 
+/* A host that isn't a member leaves: one whose subscription ran out here was
+ * still there. If it's the last of those, nothing is wrong any more. */
+static void late_leave(struct mcast_group *g)
+{
+	if (g->num_ran_out && !--g->num_ran_out)
+		g->ran_out = 0;
+}
+
 /* A v1 or v2 report: for every source */
 static void old_report(struct mcast_table *t, struct in_addr src,
                        const struct igmp_msg *msg, uint64_t now)
@@ -305,8 +322,11 @@ static void v3_record(struct mcast_table *t, struct in_addr src,
 	struct mcast_member *m = g ? find_member(g, src) : NULL;
 
 	if (!m) {
-		if (g && rec->type == IGMP_TO_INCLUDE && !rec->num_sources)
-			g->ran_out = 0; /* as in v2 */
+		/* For single sources (232.x.x.x), it's done by blocking them */
+		if (g && ((rec->type == IGMP_TO_INCLUDE && !rec->num_sources) ||
+		          (rec->type == IGMP_BLOCK_OLD &&
+		           ntohl(rec->group.s_addr) >> 24 == 232)))
+			late_leave(g);
 		/* Leaving, or blocking a source, without having joined */
 		if (rec->type == IGMP_BLOCK_OLD ||
 		    ((rec->type == IGMP_IS_INCLUDE ||
@@ -413,34 +433,31 @@ static void general_query(struct mcast_table *t, uint64_t max_resp_ms,
 	t->queries[0] = (struct general_query){ now, max_resp_ms };
 }
 
-/* Whether q, which asks now, must have heard p's query at that time */
-static int has_heard(const struct mcast_querier *q, uint64_t query,
-                     uint64_t now)
+/* q asks. It shouldn't if one with a lower address has asked since it last did,
+ * unless that one is gone. */
+static void check_turn(struct mcast_table *t, struct mcast_querier *q,
+                       uint64_t now)
 {
-	return query > q->first_query &&
-	       now > query + MCAST_DEFAULT_MAX_RESP_MS;
-}
+	uint64_t since = now - q->out_of_turn;
+	int out_of_turn = 0;
 
-/* q asks. It shouldn't if it has heard one with a lower address, unless that
- * one is late: then q takes over. */
-static void check_several(struct mcast_table *t, const struct mcast_querier *q,
-                          uint64_t now)
-{
-	for (unsigned int i = 0; i < t->num_queriers; i++) {
+	for (unsigned int i = 0; i < t->num_queriers && q->last_query; i++) {
 		const struct mcast_querier *p = &t->queriers[i];
 
-		if (!p->addr.s_addr || !p->prev_query ||
-		    ntohl(p->addr.s_addr) >= ntohl(q->addr.s_addr))
-			continue;
-		if (now - p->last_query <= p->last_query - p->prev_query +
-		                           MCAST_ANSWER_GRACE_MS &&
-		    (has_heard(q, p->last_query, now) ||
-		     has_heard(q, p->prev_query, now)))
-			/* Until q should have asked again, twice */
-			t->several_until =
-			    now + limit_lifetime(2 * (now - q->last_query) +
-			                         MCAST_DEFAULT_MAX_RESP_MS);
+		out_of_turn |= p->addr.s_addr &&
+		               ntohl(p->addr.s_addr) < ntohl(q->addr.s_addr) &&
+		               p->last_query > q->last_query;
 	}
+	if (!out_of_turn)
+		return;
+	if (q->out_of_turn && since < MCAST_OUT_OF_TURN_MS) {
+		/* Until it should have happened again, twice */
+		uint64_t until = now + 2 * since + MCAST_DEFAULT_MAX_RESP_MS;
+
+		if (until > t->several_until)
+			t->several_until = until;
+	}
+	q->out_of_turn = now;
 }
 
 static void query(struct mcast_table *t, struct in_addr src,
@@ -458,10 +475,8 @@ static void query(struct mcast_table *t, struct in_addr src,
 	/* One about a group asks for an answer sooner than general ones do */
 	if (!msg->group.s_addr) {
 		q->max_resp_ms = msg->max_resp_ms;
-		if (!q->first_query)
-			q->first_query = now;
 		if (!is_same_query(q->last_query, now)) {
-			check_several(t, q, now);
+			check_turn(t, q, now);
 			q->prev_query = q->last_query;
 			q->last_query = now;
 		}
@@ -489,7 +504,7 @@ void mcast_table_igmp(struct mcast_table *t, struct in_addr src,
 		if (m)
 			remove_member(g, m);
 		else if (g)
-			g->ran_out = 0; /* It was still there, and has left now */
+			late_leave(g);
 		break;
 	case IGMP_REPORT:
 		if (msg->version < 3) {
@@ -538,17 +553,17 @@ void mcast_table_data(struct mcast_table *t, struct in_addr src,
 
 static void expire_group(struct mcast_group *g, uint64_t now)
 {
-	int ran_out = 0;
+	unsigned int before = g->num_ran_out;
 
 	for (unsigned int i = 0; i < g->num_members;) {
 		if (g->members[i].expires <= now) {
-			ran_out |= !g->members[i].leaving;
+			g->num_ran_out += !g->members[i].leaving;
 			remove_member(g, &g->members[i]);
 		} else {
 			i++;
 		}
 	}
-	if (ran_out && !g->num_members)
+	if (g->num_ran_out > before && !g->num_members)
 		g->ran_out = now;
 	for (unsigned int i = 0; i < g->num_senders;) {
 		if (now - g->senders[i].last_packet >= MCAST_SENDER_TIMEOUT_MS)
@@ -608,17 +623,14 @@ void mcast_table_expire(struct mcast_table *t, uint64_t now)
 			/* Those left out would have expired too */
 			if (!mcast_table_is_incomplete(t, now))
 				g->members_left_out = 0;
-			if (g->num_members || g->num_senders ||
-			    (g->ran_out &&
-			     now - g->ran_out < MCAST_RAN_OUT_KEEP_MS)) {
-				t->num_ended += !g->num_members &&
-				                !g->num_senders;
-				link = &g->next;
+			if (is_ended(g) &&
+			    (!g->ran_out ||
+			     now - g->ran_out >= MCAST_RAN_OUT_KEEP_MS)) {
+				remove_group(t, link);
 				continue;
 			}
-			*link = g->next;
-			free_group(g);
-			t->num_groups--;
+			t->num_ended += is_ended(g);
+			link = &g->next;
 		}
 	}
 	for (unsigned int i = 0; i < t->num_queriers;) {
@@ -706,15 +718,13 @@ int mcast_table_is_incomplete(const struct mcast_table *t, uint64_t now)
 	return now < t->incomplete_until;
 }
 
-int mcast_member_is_overdue(const struct mcast_table *t,
-                            const struct mcast_member *m, uint64_t now)
+uint64_t mcast_table_answers_due(const struct mcast_table *t, uint64_t now)
 {
-	/* By the last query for which the time to answer is over */
 	for (int i = 0; i < NUM_QUERIES && t->queries[i].time; i++) {
 		const struct general_query *q = &t->queries[i];
 
 		if (now > q->time + q->max_resp_ms + MCAST_ANSWER_GRACE_MS)
-			return m->renewed < q->time;
+			return q->time;
 	}
 	return 0;
 }
@@ -761,8 +771,7 @@ void mcast_table_querier_problems(const struct mcast_table *t, uint64_t now,
 	if (gap * robustness_of(mcast_table_querier(t)) >
 	        p->lifetime_ms &&
 	    now - last <= wait) {
-		p->rare = 1;
-		p->gap_ms = gap;
+		p->rare_gap_ms = gap;
 	} else if (!t->num_queriers && now - (last ? last : t->since) > wait) {
 		while (!p->none && (g = mcast_table_next(t, g)))
 			p->none = needs_querier(g);

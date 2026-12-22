@@ -361,24 +361,29 @@ static void ask_v2(const char *src, uint64_t now)
 	ask(src, 2, "0.0.0.0", 10000, 0, 0, now);
 }
 
+static int is_overdue(const char *addr, uint64_t now)
+{
+	return member(G, addr)->renewed < mcast_table_answers_due(t, now);
+}
+
 /* A host that doesn't answer a query in time */
 static void test_overdue(void)
 {
 	ask_v2(A, 1 * SEC);
 	old(B, IGMP_REPORT, 2, G, 5 * SEC);
-	assert(!mcast_member_is_overdue(t, member(G, B), 120 * SEC));
+	assert(!is_overdue(B, 120 * SEC));
 	ask_v2(A, 126 * SEC);
-	assert(!mcast_member_is_overdue(t, member(G, B), 137 * SEC));
-	assert(mcast_member_is_overdue(t, member(G, B), 139 * SEC));
+	assert(!is_overdue(B, 137 * SEC));
+	assert(is_overdue(B, 139 * SEC));
 	/* Another answers, late, for both */
 	old("10.0.0.3", IGMP_REPORT, 2, G, 140 * SEC);
-	assert(!mcast_member_is_overdue(t, member(G, B), 141 * SEC));
+	assert(!is_overdue(B, 141 * SEC));
 	/* While there is time to answer this one, the last one counts */
 	ask_v2(A, 251 * SEC);
-	assert(!mcast_member_is_overdue(t, member(G, B), 255 * SEC));
-	assert(mcast_member_is_overdue(t, member(G, B), 270 * SEC));
+	assert(!is_overdue(B, 255 * SEC));
+	assert(is_overdue(B, 270 * SEC));
 	ask_v2(A, 376 * SEC);
-	assert(mcast_member_is_overdue(t, member(G, B), 377 * SEC));
+	assert(is_overdue(B, 377 * SEC));
 }
 
 static uint64_t ran_out(void)
@@ -488,13 +493,13 @@ static void test_rare_queries(void)
 		ask_v2(A, (1 + 300 * i) * SEC);
 		ask_v2(A, (1 + 300 * i) * SEC + 5); /* seen twice */
 		old(B, IGMP_REPORT, 2, G, (2 + 300 * i) * SEC);
-		assert(problems((3 + 300 * i) * SEC).rare == (i == 2));
+		assert(problems((3 + 300 * i) * SEC).rare_gap_ms ==
+		       (i == 2 ? 300 * SEC : 0));
 	}
-	assert(problems(610 * SEC).gap_ms == 300 * SEC);
 	/* It seems gone, but it's known to be slow. Until it is gone. */
 	old(B, IGMP_REPORT, 2, G, 870 * SEC);
-	assert(problems(870 * SEC).rare && !problems(870 * SEC).none);
-	assert(!problems(1212 * SEC).rare && problems(1212 * SEC).none);
+	assert(problems(870 * SEC).rare_gap_ms && !problems(870 * SEC).none);
+	assert(!problems(1212 * SEC).rare_gap_ms && problems(1212 * SEC).none);
 }
 
 static void test_usual_queries(void)
@@ -506,16 +511,16 @@ static void test_usual_queries(void)
 
 	for (int i = 0; i < 4; i++) {
 		ask_v2(A, v2[i] * SEC);
-		assert(!problems((v2[i] + 1) * SEC).rare);
+		assert(!problems((v2[i] + 1) * SEC).rare_gap_ms);
 	}
 	for (int i = 0; i < 3; i++) {
 		ask(A, 3, "0.0.0.0", 10000, 2, 600, slow[i] * SEC);
-		assert(!problems((slow[i] + 1) * SEC).rare);
+		assert(!problems((slow[i] + 1) * SEC).rare_gap_ms);
 	}
 	/* Longer than subscriptions are kept here */
 	for (int i = 0; i < 3; i++) {
 		ask(A, 3, "0.0.0.0", 10000, 7, 600, (3000 + 600 * i) * SEC);
-		assert(!problems((3001 + 600 * i) * SEC).rare);
+		assert(!problems((3001 + 600 * i) * SEC).rare_gap_ms);
 	}
 }
 
@@ -529,9 +534,11 @@ static void test_several_queriers(void)
 	assert(!problems(256 * SEC).several);
 	/* The other goes on */
 	ask_v2(B, 376 * SEC);
-	assert(problems(377 * SEC).several);
+	assert(!problems(377 * SEC).several);
 	ask_v2(A, 380 * SEC);
-	assert(problems(500 * SEC).several);
+	ask_v2(B, 501 * SEC);
+	assert(problems(502 * SEC).several);
+	assert(problems(625 * SEC).several);
 	/* Until it stops */
 	ask_v2(A, 505 * SEC);
 	ask_v2(A, 630 * SEC);
@@ -550,15 +557,34 @@ static void test_several_at_odds(void)
 	}
 }
 
-/* One that starts asks twice before it can have heard the one in charge */
-static void test_querier_starts(void)
+/* One that starts again asks before it has heard the one in charge */
+static void test_querier_restarts(void)
 {
-	ask_v2(A, 1 * SEC);
-	ask_v2(A, 126 * SEC);
-	ask_v2(B, 130 * SEC);
-	ask_v2(B, 161 * SEC);
-	ask_v2(A, 251 * SEC);
-	assert(!problems(252 * SEC).several);
+	ask_v2(B, 1 * SEC);
+	ask_v2(B, 126 * SEC);
+	ask_v2(A, 130 * SEC);
+	ask_v2(A, 255 * SEC);
+	ask_v2(B, 270 * SEC);
+	ask_v2(B, 301 * SEC);
+	ask_v2(A, 380 * SEC);
+	assert(!problems(381 * SEC).several);
+}
+
+/* The one in charge asks often, in pairs, and there's a third that stops */
+static void test_three_queriers(void)
+{
+	for (int now = 1; now < 400; now++) {
+		if (now % 5 < 2)
+			ask_v2(A, now * SEC);
+		if (now % 125 == 0)
+			ask_v2(B, now * SEC);
+		if (now % 20 == 0 && now < 200)
+			ask_v2("10.0.0.3", now * SEC);
+		assert(problems(now * SEC).several == (now >= 60 && now < 170) ||
+		       now >= 170);
+	}
+	assert(problems(400 * SEC).several);
+	assert(problems(600 * SEC).several);
 }
 
 /* A host leaves after its subscription ran out here */
@@ -574,6 +600,19 @@ static void test_late_leave(void)
 			v3(B, IGMP_TO_INCLUDE, G, NULL, 3301 * SEC);
 		assert(!ran_out());
 	}
+
+	/* Another is still there */
+	old(A, IGMP_REPORT, 2, G, 5000 * SEC);
+	old(B, IGMP_REPORT, 2, G, 5000 * SEC);
+	mcast_table_expire(t, 5300 * SEC);
+	old(B, IGMP_LEAVE, 2, G, 5301 * SEC);
+	assert(ran_out());
+
+	v3(B, IGMP_ALLOW_NEW, "232.1.1.1", A, 6000 * SEC);
+	mcast_table_expire(t, 6300 * SEC);
+	assert(mcast_table_find(t, ip("232.1.1.1"))->ran_out);
+	v3(B, IGMP_BLOCK_OLD, "232.1.1.1", A, 6301 * SEC);
+	assert(!mcast_table_find(t, ip("232.1.1.1"))->ran_out);
 }
 
 /* As above, but the one in charge is gone, and the other takes over */
@@ -609,7 +648,8 @@ int main(void)
 	                          test_ran_out, test_no_querier,
 	                          test_rare_queries, test_usual_queries,
 	                          test_several_queriers, test_failover,
-	                          test_several_at_odds, test_querier_starts,
+	                          test_several_at_odds, test_querier_restarts,
+	                          test_three_queriers,
 	                          test_late_leave,
 	                          test_several_on_a_bridge, test_ended_groups,
 	                          test_ended_group_is_forgotten, test_weight };

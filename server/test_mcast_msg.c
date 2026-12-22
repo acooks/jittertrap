@@ -222,8 +222,29 @@ static void test_overdue_first(void)
 	mcast_table_free(t);
 }
 
+/* Groups that ended, though they had traffic, leave the places to live ones */
+static void test_ended_last(void)
+{
+	struct mcast_table *t = mcast_table_new(500);
+
+	for (uint32_t g = 0; g < 100; g++) {
+		join(t, 0x0A000001, 0xEF000000 + g);
+		mcast_table_data(t, ip(0x0A000002), ip(0xEF000000 + g), 1 << 30,
+		                 230000);
+	}
+	for (uint32_t g = 0; g < 100; g++)
+		mcast_table_data(t, ip(0x0A000002), ip(0xEF010000 + g), 100,
+		                 262000);
+	mcast_table_expire(t, 262000);
+	mcast_msg_fill(&m, t, 262000);
+	assert(m.total_groups == 200 && m.num_groups == JT_MCAST_MAX_GROUPS);
+	assert(m.num_senders == 100);
+	mcast_table_free(t);
+}
+
 int main(void)
 {
+	test_ended_last();
 	test_overdue_first();
 	test_one();
 	test_choice();

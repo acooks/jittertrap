@@ -48,6 +48,10 @@
  * after this long: some ask only every 5 minutes */
 #define MCAST_QUERIER_MISSED_MS 360000
 
+/* A querier that asks out of turn twice within this time goes on doing so. When
+ * one takes over from another, or starts, it does it once. */
+#define MCAST_OUT_OF_TURN_MS 600000
+
 /* Answers can be this much later than asked for, on their way */
 #define MCAST_ANSWER_GRACE_MS 2000
 
@@ -81,6 +85,7 @@ struct mcast_group {
 	struct mcast_member *members;
 	unsigned int num_members;
 	int members_left_out; /* There was no room for some, which may be there */
+	unsigned int num_ran_out; /* Members, since the last one was added */
 	uint64_t ran_out; /* When the last member's subscription did, without
 	                   * anyone leaving. 0: it didn't, or there are new ones */
 	struct mcast_sender *senders;
@@ -98,9 +103,9 @@ struct mcast_querier {
 	uint8_t robustness;    /* 0: not told */
 	uint32_t interval_sec; /* 0: not told */
 	uint32_t max_resp_ms;
-	uint64_t last_query;   /* general ones only, as are these: */
+	uint64_t last_query;   /* general ones only, as is prev_query: */
 	uint64_t prev_query;   /* the time between them. 0: none yet */
-	uint64_t first_query;
+	uint64_t out_of_turn;  /* When it last asked though it shouldn't have */
 	uint64_t last_seen;    /* any query */
 	uint64_t expires;
 };
@@ -145,19 +150,19 @@ uint64_t mcast_table_membership_ms(const struct mcast_table *t);
  * another reported: it may be keeping quiet, or be gone */
 int mcast_member_is_presumed(const struct mcast_member *m, uint64_t now);
 
-/* Whether the member hasn't answered a general query, nor others for it, though
- * its time to do so is over: its subscription is going to run out */
-int mcast_member_is_overdue(const struct mcast_table *t,
-                            const struct mcast_member *m, uint64_t now);
+/* Members that were not renewed since this time haven't answered a general
+ * query, nor others for them, though the time to do so is over: their
+ * subscriptions are going to run out. 0: no such query. */
+uint64_t mcast_table_answers_due(const struct mcast_table *t, uint64_t now);
 
 /* What can make subscriptions run out */
 struct mcast_querier_problems {
 	int none;      /* Long enough to be sure, and there are subscriptions
 	                * that need one */
 	int several;   /* One should keep quiet when it hears the other */
-	int rare;      /* Subscriptions run out between queries, or if a single
-	                * query or answer is lost */
-	uint64_t gap_ms; /* Between queries, if rare */
+	uint64_t rare_gap_ms; /* Time between queries, if subscriptions run out in
+	                       * between, or if a single query or answer is
+	                       * lost; else 0 */
 	uint64_t lifetime_ms; /* Of a subscription, by what the queriers tell */
 };
 void mcast_table_querier_problems(const struct mcast_table *t, uint64_t now,

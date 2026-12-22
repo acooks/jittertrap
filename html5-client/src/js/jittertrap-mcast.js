@@ -40,7 +40,7 @@
   const OTHER_SENDERS = 'want other senders'; /* an IGMPv3 feature */
 
   const OVERDUE = "didn't answer";
-  const formatOverdue = (n) => n + " didn't answer the querier";
+  const formatOverdue = (n) => `${n} ${OVERDUE} the querier`;
 
   /* Without subscribers: whether they left, or their subscriptions ran out */
   const formatNoMembers = (g) => g.ran_out_s
@@ -146,10 +146,16 @@
       const ranked = (list) => list.sort((a, b) =>
         (b.addr === selected) - (a.addr === selected) || rank(b) - rank(a));
       const problems = ranked(groups.filter(hasProblem));
-      const busiest = ranked(groups.filter((g) => !hasProblem(g)));
+      const busiest = ranked(groups.filter((g) => !hasProblem(g) && !isOver(g)));
+      const ended = ranked(groups.filter(isOver));
       const n = Math.min(problems.length, Math.max(max / 2, max - busiest.length));
 
-      chosen = new Set([...problems.slice(0, n), ...busiest.slice(0, max - n)].map((g) => g.addr));
+      const all = [...problems.slice(0, n), ...busiest.slice(0, max - n), ...ended]
+        .map((g) => g.addr);
+
+      /* The selected one too if it has ended */
+      chosen = new Set([...all.filter((addr) => addr === selected),
+        ...all.filter((addr) => addr !== selected)].slice(0, max));
       return groups.filter((g) => chosen.has(g.addr));
     };
   };
@@ -331,7 +337,7 @@
         .attr('x', x.subscriber + NODE + 10).attr('y', mid + 19).call(write);
       join(g, 'text', 'mcast-missing-end', [
         ...(r.streams.length ? [] : [NO_SENDER]), ...(members ? [] : [formatNoMembers(r.g)]),
-      ], (t) => t).classed('mcast-problem', true).attr('y', mid + 4)
+      ], (t) => t === NO_SENDER).classed('mcast-problem', true).attr('y', mid + 4)
         .attr('x', (t) => t === NO_SENDER ? x.group - 10 : x.group + NODE + 10)
         .attr('text-anchor', (t) => t === NO_SENDER ? 'end' : 'start').call(write);
     });
@@ -370,7 +376,7 @@
 
   /* Rows of text, of which the first is an address and no other row's. If there
    * are none, it says so. */
-  const drawTable = (parent, name, headings, rows, total, none) => {
+  const drawTable = (parent, name, headings, rows, total, none, isProblem = () => false) => {
     const table = join(parent, 'table', name, total ? [rows] : []);
     const addRow = (section, data, key) => join(section, 'tr', 'mcast-row', data, key);
 
@@ -382,8 +388,9 @@
     addRow(join(table, 'tfoot', 'mcast-part', total > rows.length ? [rows] : []), [total - rows.length])
       .call((tr) => join(tr, 'td', 'mcast-cell', (n) => ['and ' + n + ' more'])
         .attr('colspan', headings.length).call(write));
-    const isOverdue = (t) => t.endsWith(OVERDUE);
-    table.selectAll('td').classed('mcast-problem', isOverdue);
+    table.selectAll('tbody tr').each(function (row) {
+      d3.select(this).selectAll('td').classed('mcast-problem', (t, column) => isProblem(row, column));
+    });
     join(parent, 'p', name + '-none', total ? [] : [none]).classed('mcast-problem', true).call(write);
   };
 
@@ -410,7 +417,8 @@
     drawTable(tables, 'mcast-senders', ['Sender', 'Bitrate', 'Packets', 'Last packet', 'Wanted'],
               senders, g.total_senders, NO_SENDER);
     drawTable(tables, 'mcast-members', ['Subscriber', 'Expires in', 'IGMP', 'Wants',
-              isPartial ? 'Also in (at least)' : 'Also in'], members, g.total_members, formatNoMembers(g));
+              isPartial ? 'Also in (at least)' : 'Also in'], members, g.total_members, formatNoMembers(g),
+              (row, column) => column === 1 && g.members.some((m) => m.overdue && m.addr === row[0]));
   };
 
   function render() {

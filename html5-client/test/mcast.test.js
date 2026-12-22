@@ -60,6 +60,10 @@ test('problems and the busiest are drawn, and stay while rates vary a bit', () =
   assert.strictEqual(addrs(choose(problems, 4)).split(' ').length, 4);
   /* Those that are over come last */
   assert.strictEqual(addrs(createChooser()([group('o', null, [], 0), ...all(100, 90)], 4)), 'a b c d');
+  const over = ['v', 'w', 'x', 'y'].map((a) => group(a, null, [], 0));
+  assert.strictEqual(addrs(createChooser()([...over, ...problems], 4)), 'p q r s');
+  assert.strictEqual(addrs(createChooser()([...over, ...problems.slice(0, 3)], 4, 'x')), 'x p q r');
+  assert.strictEqual(addrs(createChooser()([...over, ...problems], 4, 'q')), 'p q r s');
   /* The selected one stays */
   assert.strictEqual(addrs(createChooser()(all(100, 90), 2, 'a')), 'a d');
   /* Subscribers that want other senders are a problem too */
