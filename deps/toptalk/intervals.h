@@ -6,6 +6,7 @@
 #include "utlist.h"
 #include "uthash.h"
 #include "decode.h"
+#include "mcast_table.h"
 
 
 /* ================================= NOTE: ===================================
@@ -82,6 +83,17 @@ size_t tt_get_ring_size(void);
 #ifndef TT_DEFAULT_RING_SIZE
 #define TT_DEFAULT_RING_SIZE (1 << 18)  /* 262144 entries */
 #endif
+
+/*
+ * Calls fn with the table of multicast groups on the interface captured, after
+ * forgetting what has expired, and the time in the table's terms. Can be called
+ * from any thread, and at any time: returns -1 without calling fn if nothing is
+ * being captured. The capture waits while fn runs, so it must be quick: copy
+ * what is needed, and don't block or do I/O.
+ */
+typedef void (*tt_mcast_reader)(const struct mcast_table *t, uint64_t now_ms,
+                                void *data);
+int tt_mcast_read(tt_mcast_reader fn, void *data);
 
 /* Optional callbacks for packet capture integration */
 void tt_set_pcap_callback(void (*store_cb)(const struct pcap_pkthdr *, const uint8_t *),

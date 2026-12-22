@@ -364,6 +364,9 @@ struct flow_pkt {
 	/* L4 header offset - computed during decode to avoid re-parsing */
 	uint16_t l4_offset;          /* Offset to TCP/UDP header from packet start */
 	uint8_t has_l4_offset;       /* 1 if l4_offset is valid (TCP/UDP packet) */
+	/* A whole IGMP message: where it is, and its length, all captured */
+	uint16_t igmp_offset;
+	uint16_t igmp_len;           /* 0 if this packet isn't one */
 };
 
 /* Compact ring buffer entry - stores only what's needed for expiration.

@@ -274,6 +274,17 @@ static int decode_ip4_internal(const uint8_t *packet,
 	pkt->flow_rec.flow.dst_ip = (ip4_packet->ip_dst);
 	pkt->flow_rec.flow.tclass = IPTOS_DSCP(ip4_packet->ip_tos);
 
+	/* By the IP header's length, as short frames are padded. Not fragments:
+	 * they aren't whole messages. */
+	size_t len_ip = ntohs(ip4_packet->ip_len);
+	if (ip4_packet->ip_p == IPPROTO_IGMP && packet_start &&
+	    len_ip > size_ip && len_ip <= (size_t)(end_of_packet - packet) &&
+	    !(ntohs(ip4_packet->ip_off) & (IP_MF | IP_OFFMASK))) {
+		pkt->igmp_offset =
+		    (uint16_t)((const uint8_t *)next - packet_start);
+		pkt->igmp_len = (uint16_t)(len_ip - size_ip);
+	}
+
 	return decode_l4(ip4_packet->ip_p, next, end_of_packet, packet_start,
 	                 pkt, errstr);
 }
