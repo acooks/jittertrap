@@ -13,10 +13,6 @@
 
 #include "mcast_msg.h"
 
-/* So that a few big groups don't leave the others without */
-#define MAX_MEMBERS_PER_GROUP 32
-#define MAX_SENDERS_PER_GROUP 16
-
 static int min(int a, int b)
 {
 	return a < b ? a : b;
@@ -68,19 +64,53 @@ static void fill_member(struct jt_mcast_member *out,
 		addr_str(m->sources[i], out->sources[i]);
 }
 
-static void fill_group(struct jt_msg_mcast *m, const struct mcast_group *g,
+/* Each group gets one place, then each that needs it another, and so on until
+ * there are no more: a few big groups don't leave the others without */
+static void share_places(struct jt_msg_mcast *m)
+{
+	int members = JT_MCAST_MAX_MEMBERS;
+	int senders = JT_MCAST_MAX_SENDERS;
+	int given;
+
+	do {
+		given = 0;
+		for (int i = 0; i < m->num_groups; i++) {
+			struct jt_mcast_group *g = &m->groups[i];
+
+			if (members && g->num_members < g->total_members) {
+				g->num_members++;
+				members--;
+				given = 1;
+			}
+			if (senders && g->num_senders < g->total_senders) {
+				g->num_senders++;
+				senders--;
+				given = 1;
+			}
+		}
+	} while (given);
+}
+
+static void fill_group(struct jt_mcast_group *out, const struct mcast_group *g,
                        uint64_t now)
 {
-	struct jt_mcast_group *out = &m->groups[m->num_groups++];
-
 	addr_str(g->addr, out->addr);
 	out->total_members = (int)g->num_members;
 	out->total_senders = (int)g->num_senders;
-	out->num_members = min(min(out->total_members, MAX_MEMBERS_PER_GROUP),
-	                       JT_MCAST_MAX_MEMBERS - m->num_members);
-	out->num_senders = min(min(out->total_senders, MAX_SENDERS_PER_GROUP),
-	                       JT_MCAST_MAX_SENDERS - m->num_senders);
+	out->bytes = (int64_t)g->bytes;
+	for (unsigned int i = 0; i < g->num_members; i++) {
+		int left_s = seconds(now, g->members[i].expires);
 
+		if (left_s > out->left_s)
+			out->left_s = left_s;
+	}
+}
+
+/* Those of its members and senders there is a place for */
+static void fill_group_lists(struct jt_msg_mcast *m,
+                             const struct jt_mcast_group *out,
+                             const struct mcast_group *g, uint64_t now)
+{
 	for (int i = 0; i < out->num_members; i++)
 		fill_member(&m->members[m->num_members++], &g->members[i], now);
 	for (int i = 0; i < out->num_senders; i++) {
@@ -104,6 +134,7 @@ void mcast_msg_fill(struct jt_msg_mcast *m, const struct mcast_table *t,
 
 	memset(m, 0, sizeof(*m));
 	m->capturing = 1;
+	m->time_ms = (int64_t)now;
 	m->dropped = (int64_t)mcast_table_dropped(t);
 
 	queriers = mcast_table_queriers(t, &n);
@@ -116,6 +147,10 @@ void mcast_msg_fill(struct jt_msg_mcast *m, const struct mcast_table *t,
 	while ((g = mcast_table_next(t, g)))
 		groups[m->total_groups++] = g;
 	qsort(groups, (size_t)m->total_groups, sizeof(groups[0]), by_addr);
-	for (int i = 0; i < min(m->total_groups, JT_MCAST_MAX_GROUPS); i++)
-		fill_group(m, groups[i], now);
+	m->num_groups = min(m->total_groups, JT_MCAST_MAX_GROUPS);
+	for (int i = 0; i < m->num_groups; i++)
+		fill_group(&m->groups[i], groups[i], now);
+	share_places(m);
+	for (int i = 0; i < m->num_groups; i++)
+		fill_group_lists(m, &m->groups[i], groups[i], now);
 }

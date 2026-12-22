@@ -398,6 +398,7 @@ void mcast_table_data(struct mcast_table *t, struct in_addr src,
 
 	if (!g)
 		return;
+	g->bytes += bytes;
 	for (unsigned int i = 0; i < g->num_senders && !s; i++) {
 		if (g->senders[i].addr.s_addr == src.s_addr)
 			s = &g->senders[i];

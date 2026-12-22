@@ -33,6 +33,9 @@ void jt_client_msg_handler(char *in)
 		case JT_MSG_TOPTALK_V1:
 			/* FIXME: printable doesn't look very usable yet. */
 			break;
+		case JT_MSG_MCAST_V1:
+			/* Each second, it would break up the stats line */
+			break;
 		case JT_MSG_STATS_V1:
 			/* Rewritten in place, so no newline to flush it */
 			printf("\r%s", printable);

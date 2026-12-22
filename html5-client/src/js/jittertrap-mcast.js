@@ -45,35 +45,31 @@
   };
 
   /**
-   * Turns mcast messages into what the tab shows. Senders come with counts
-   * since they were first seen: their rates are from this message and the last.
+   * Turns mcast messages into what the tab shows. They have counts since each
+   * group and sender was first seen: the rates are from this message and the
+   * last, by the server's clock, as messages can be held up on the way.
    */
   const createModel = () => {
-    let last = new Map(); /* "group sender" -> bytes */
+    let last = new Map(); /* "group" or "group sender" -> bytes */
     let lastTime = 0;
 
-    return (p, now) => {
-      const seconds = (now - lastTime) / 1000;
+    return (p) => {
+      const seconds = (p.time_ms - lastTime) / 1000;
       const current = new Map();
+      const rate = (key, bytes) => {
+        const more = bytes - last.get(key); /* NaN if it's new */
+        current.set(key, bytes);
+        /* Fewer: forgotten and seen again since, or another interface */
+        return more >= 0 && seconds > 0 ? 8 * more / seconds : null;
+      };
 
-      const groups = p.groups.map((g) => {
-        const senders = g.senders.map((s) => {
-          const key = g.addr + ' ' + s.addr;
-          const more = s.bytes - last.get(key); /* NaN if it's new */
-          current.set(key, s.bytes);
-          /* Fewer: forgotten and seen again since, or another interface */
-          return { ...s, bps: more >= 0 && seconds > 0 ? 8 * more / seconds : null };
-        });
-        const known = senders.filter((s) => s.bps !== null);
-        return {
-          ...g,
-          senders,
-          bps: known.length ? known.reduce((sum, s) => sum + s.bps, 0) : null,
-          left_s: g.members.reduce((max, m) => Math.max(max, m.left_s), 0),
-        };
-      });
+      const groups = p.groups.map((g) => ({
+        ...g,
+        bps: g.total_senders ? rate(g.addr, g.bytes) : null,
+        senders: g.senders.map((s) => ({ ...s, bps: rate(g.addr + ' ' + s.addr, s.bytes) })),
+      }));
       last = current;
-      lastTime = now;
+      lastTime = p.time_ms;
       return { ...p, groups };
     };
   };
@@ -194,13 +190,13 @@
       row.$senders.text(g.total_senders);
       row.$members.text(g.total_members);
       row.$rate.text(g.bps === null ? '' : formatRate(g.bps));
-      row.$left.text(g.members.length ? formatTime(g.left_s) : '');
+      row.$left.text(g.total_members ? formatTime(g.left_s) : '');
       fillDetails(row, g);
     });
   };
 
   my.mcast.processMsg = (p) => {
-    shown = model(p, performance.now());
+    shown = model(p);
     if ($('#mcastPanel').hasClass('active')) {
       render();
     }

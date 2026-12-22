@@ -68,6 +68,7 @@ struct mcast_group {
 	unsigned int num_members;
 	struct mcast_sender *senders;
 	unsigned int num_senders;
+	uint64_t bytes; /* of all senders, forgotten ones too */
 	struct mcast_group *next; /* in the same hash bucket */
 };
 

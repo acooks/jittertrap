@@ -8,15 +8,18 @@
 #include "jt_msg_mcast.h"
 
 static const char *jt_mcast_test_msg =
-    "{\"msg\":\"mcast\",\"p\":{\"capturing\":true,\"total_groups\":3,"
+    "{\"msg\":\"mcast\",\"p\":{\"capturing\":true,"
+    "\"time_ms\":86400000,\"total_groups\":3,"
     "\"dropped\":0,\"queriers\":[{\"addr\":\"10.0.0.1\",\"version\":3,"
     "\"in_charge\":true,\"interval_s\":125,\"seen_gap_s\":124,"
     "\"max_resp_ms\":10000,\"left_s\":200}],\"groups\":["
     "{\"addr\":\"232.1.1.1\",\"total_members\":1,\"total_senders\":0,"
+    "\"bytes\":0,\"left_s\":250,"
     "\"members\":[{\"addr\":\"10.0.0.2\",\"version\":3,\"exclude\":false,"
     "\"presumed\":false,\"left_s\":250,\"more_sources\":true,"
     "\"sources\":[\"10.1.1.1\",\"10.1.1.2\"]}],\"senders\":[]},"
     "{\"addr\":\"239.1.1.1\",\"total_members\":9,\"total_senders\":1,"
+    "\"bytes\":6600000000000,\"left_s\":255,"
     "\"members\":[{\"addr\":\"10.0.0.3\",\"version\":2,\"exclude\":true,"
     "\"presumed\":true,\"left_s\":20,\"more_sources\":false,"
     "\"sources\":[]}],\"senders\":[{\"addr\":\"10.0.0.4\","
@@ -141,6 +144,8 @@ static int unpack_group(json_t *j, struct jt_msg_mcast *m)
 	if (get_addr(json_object_get(j, "addr"), g->addr) ||
 	    get_int(j, "total_members", &g->total_members) ||
 	    get_int(j, "total_senders", &g->total_senders) ||
+	    get_int64(j, "bytes", &g->bytes) ||
+	    get_int(j, "left_s", &g->left_s) ||
 	    !json_is_array(members) || !json_is_array(senders))
 		return -1;
 	json_array_foreach(members, i, v) {
@@ -176,6 +181,7 @@ int jt_mcast_unpacker(json_t *root, void **data)
 		return -1;
 	/* From the other end of a websocket: refuse what is malformed */
 	if (get_bool(p, "capturing", &m->capturing) ||
+	    get_int64(p, "time_ms", &m->time_ms) ||
 	    get_int(p, "total_groups", &m->total_groups) ||
 	    get_int64(p, "dropped", &m->dropped) ||
 	    !json_is_array(queriers) || !json_is_array(groups))
@@ -230,9 +236,11 @@ static json_t *pack_group(const struct jt_mcast_group *g,
 		                  "packets", (json_int_t)senders[i].packets,
 		                  "bytes", (json_int_t)senders[i].bytes,
 		                  "idle_s", senders[i].idle_s));
-	return json_pack("{s:s, s:i, s:i, s:o, s:o}", "addr", g->addr,
+	return json_pack("{s:s, s:i, s:i, s:I, s:i, s:o, s:o}",
+	                 "addr", g->addr,
 	                 "total_members", g->total_members,
 	                 "total_senders", g->total_senders,
+	                 "bytes", (json_int_t)g->bytes, "left_s", g->left_s,
 	                 "members", jm, "senders", js);
 }
 
@@ -264,9 +272,10 @@ int jt_mcast_packer(void *data, char **out)
 		members += g->num_members;
 		senders += g->num_senders;
 	}
-	msg = json_pack("{s:s, s:{s:b, s:i, s:I, s:o, s:o}}",
+	msg = json_pack("{s:s, s:{s:b, s:I, s:i, s:I, s:o, s:o}}",
 	                "msg", jt_messages[JT_MSG_MCAST_V1].key, "p",
 	                "capturing", m->capturing,
+	                "time_ms", (json_int_t)m->time_ms,
 	                "total_groups", m->total_groups,
 	                "dropped", (json_int_t)m->dropped,
 	                "queriers", queriers, "groups", groups);

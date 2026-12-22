@@ -6,7 +6,7 @@
 struct jt_msg_mcast;
 
 /* Fill in the message from the table, as far as there is room: groups in order
- * of address, each with a limited share of the members and senders */
+ * of address, with as many of their members and senders */
 void mcast_msg_fill(struct jt_msg_mcast *m, const struct mcast_table *t,
                     uint64_t now_ms);
 

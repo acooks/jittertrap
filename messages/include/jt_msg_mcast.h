@@ -49,12 +49,15 @@ struct jt_mcast_group {
 	char addr[INET_ADDRSTRLEN];
 	int total_members; /* Those that didn't fit in the message included */
 	int total_senders;
+	int64_t bytes;     /* Of all senders, and */
+	int left_s;        /* until the last member expires. 0: no members */
 	int num_members;   /* In the message: its part of members below, which */
 	int num_senders;   /* are in the order of the groups. Senders too. */
 };
 
 struct jt_msg_mcast {
 	int capturing;     /* 0: nothing is known */
+	int64_t time_ms;   /* When this was so, by a clock of the server */
 	int total_groups;
 	int64_t dropped;   /* What the server had no room for, since it began */
 	int num_queriers;
