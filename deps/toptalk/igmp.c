@@ -67,15 +67,22 @@ static int parse_query(const uint8_t *data, size_t len, struct igmp_msg *msg)
 {
 	uint8_t max_resp_code = data[1];
 
+	msg->kind = IGMP_QUERY;
+	/* v1 has general queries only: what the group says is to be ignored */
+	if (len == HDR_LEN && !max_resp_code) {
+		msg->version = 1;
+		msg->group.s_addr = 0;
+		return 0;
+	}
+
 	/* The group can be 0 (any) */
 	if (msg->group.s_addr && !is_multicast(msg->group))
 		return -1;
 
-	msg->kind = IGMP_QUERY;
 	/* RFC 3376, 7.1: the length tells v3 from the others, and queries of
 	 * the lengths between are to be ignored */
 	if (len == HDR_LEN) {
-		msg->version = max_resp_code ? 2 : 1;
+		msg->version = 2;
 		msg->max_resp_ms = max_resp_code * 100;
 		return 0;
 	}

@@ -49,6 +49,10 @@ static void test_v1_v2(void)
 	assert(PARSE(0x11, 0, 0, 0, 0, 0, 0, 0) == 0);
 	assert(msg.kind == IGMP_QUERY && msg.version == 1);
 	assert(msg.max_resp_ms == 0 && msg.group.s_addr == 0);
+	/* ...nor a group, whatever it says there */
+	assert(PARSE(0x11, 0, 0, 0, 239, 1, 2, 3) == 0);
+	assert(msg.version == 1 && msg.group.s_addr == 0);
+	assert(PARSE(0x11, 0, 0, 0, 10, 0, 0, 1) == 0);
 	assert(PARSE(0x11, 100, 0, 0, 0, 0, 0, 0) == 0);
 	assert(msg.version == 2 && msg.max_resp_ms == 10000);
 	/* v2's isn't in v3's floating point */

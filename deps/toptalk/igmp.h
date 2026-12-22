@@ -59,7 +59,8 @@ struct igmp_record {
 /*
  * Read the message in an IP packet's payload. len is the payload's length
  * according to the IP header: the version of a query depends on it, and short
- * Ethernet frames are padded. msg points into data.
+ * Ethernet frames are padded. The caller must check that all of it was
+ * captured: data must hold len bytes. msg points into data.
  *
  * Returns 0, or -1 if this isn't a valid message of those above. Then msg is
  * undefined. In a valid one all sources and records are complete.
