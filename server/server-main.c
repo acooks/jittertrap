@@ -17,6 +17,7 @@
 
 #include "proto.h"
 #include "proto-jittertrap.h"
+#include "jt_server_message_handler.h"
 #include "pcap_buffer.h"
 #include "netem.h"
 #include "capabilities.h"
@@ -39,16 +40,21 @@ static struct lws_context *context;
 static pthread_mutex_t context_lock = PTHREAD_MUTEX_INITIALIZER;
 static atomic_int force_exit;
 
+void wake_service_loop(void)
+{
+	pthread_mutex_lock(&context_lock);
+	if (context)
+		lws_cancel_service(context);
+	pthread_mutex_unlock(&context_lock);
+}
+
 static void *wait_for_stop(void *signals)
 {
 	int sig;
 
 	sigwait(signals, &sig);
-	pthread_mutex_lock(&context_lock);
 	force_exit = 1;
-	if (context)
-		lws_cancel_service(context);
-	pthread_mutex_unlock(&context_lock);
+	wake_service_loop();
 	return NULL;
 }
 
@@ -368,6 +374,7 @@ int main(int argc, char **argv)
 
 	n = 0;
 	while (n >= 0 && !force_exit) {
+		jt_srv_handle_deferred();
 		lws_callback_on_writable_all_protocol(
 		    context, &protocols[PROTOCOL_JITTERTRAP]);
 

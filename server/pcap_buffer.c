@@ -363,13 +363,16 @@ int pcap_buf_ensure_directory(void)
 
 void pcap_buf_remove_directory(void)
 {
-	if (pcap_dir_fd < 0)
-		return;
-	remove_dir();
-	close(pcap_dir_fd);
-	pcap_dir_fd = -1;
-	pcap_dir[0] = '\0';
-	pcap_fd_dir[0] = '\0';
+	/* Not while a capture is being written there */
+	pthread_mutex_lock(&cfg_lock);
+	if (pcap_dir_fd >= 0) {
+		remove_dir();
+		close(pcap_dir_fd);
+		pcap_dir_fd = -1;
+		pcap_dir[0] = '\0';
+		pcap_fd_dir[0] = '\0';
+	}
+	pthread_mutex_unlock(&cfg_lock);
 }
 
 /*

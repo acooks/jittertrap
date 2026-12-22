@@ -343,6 +343,12 @@ test-rate-limit: jt-server check-caps
 test-malformed-messages: jt-server check-caps
 	python3 ./test-malformed-messages.py --binary ./jt-server
 
+# Integration test: a capture being taken doesn't hold up the clients. Same
+# runtime requirements as test-iface-recovery.
+.PHONY: test-capture-thread
+test-capture-thread: jt-server check-caps
+	python3 ./test-capture-thread.py --binary ./jt-server
+
 # Integration test: a client's video viewers are its own, and only it gets the
 # replies about them. Same runtime requirements as test-iface-recovery.
 .PHONY: test-webrtc-clients

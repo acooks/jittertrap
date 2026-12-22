@@ -3,6 +3,14 @@
 
 int jt_server_tick(void);
 
+/* Handle the messages that waited for a capture, once it is done. To be called
+ * regularly on the websocket thread, also when there are no clients. */
+void jt_srv_handle_deferred(void);
+
+/* In server-main.c: have the websocket thread go round its loop now. With no
+ * clients it can otherwise sleep for many seconds. For any thread. */
+void wake_service_loop(void);
+
 /* Handle a message from a client, identified by any pointer unique to it.
  * *reply is set to a message for that client only, to free(), or NULL. */
 int jt_server_msg_receive(const void *client, char *in, int len, char **reply);

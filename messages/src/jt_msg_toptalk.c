@@ -430,7 +430,6 @@ int jt_toptalk_unpacker(json_t *root, void **data)
 	}
 
 	*data = tt;
-	json_object_clear(params);
 	return 0;
 
 unpack_fail:
