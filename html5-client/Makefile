@@ -14,7 +14,7 @@ createdirs: clean
 	mkdir ${OUT}/webfonts
 
 CONCAT = ${OUT}/js/jittertrap-concat.js
-concat: createdirs
+concat: createdirs coreconfig version
 	cat src/js/jittertrap-welcome.js                   > ${CONCAT}
 	cat src/js/jittertrap-coreconfig.js                >> ${CONCAT}
 	cat src/js/jittertrap-core.js                      >> ${CONCAT}
