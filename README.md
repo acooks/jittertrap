@@ -11,6 +11,7 @@ JitterTrap is a real-time network performance analysis tool for engineers workin
 - Throughput (bits/s, packets/s) with configurable sampling intervals (5ms–1000ms)
 - Inter-packet gap measurement to detect buffering and scheduling issues
 - Top Talkers breakdown by flow (source/destination IP:port)
+- Multicast groups with their senders and subscribers, and the IGMP querier
 
 **TCP Flow Analysis**
 - **Round-Trip Time (RTT)** — measured from TCP sequence/ACK pairs, with EWMA smoothing

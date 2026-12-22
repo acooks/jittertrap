@@ -1,0 +1,38 @@
+<!-- Multicast -->
+<div id="mcastPanel" class="tab-pane fade">
+  <div class="card">
+    <div class="card-body">
+      <p id="mcast-off">No information: nothing is being captured on this interface.</p>
+      <div id="mcast-on" style="display: none;">
+        <dl class="mcast-summary">
+          <dt>Querier</dt>
+          <dd id="mcast-querier"></dd>
+          <dt>Groups</dt>
+          <dd id="mcast-count"></dd>
+        </dl>
+        <div class="table-responsive">
+          <table id="mcast-table" class="table table-sm">
+            <thead>
+              <tr>
+                <th scope="col">Group</th>
+                <th scope="col">Senders</th>
+                <th scope="col">Subscribers</th>
+                <th scope="col">Rate</th>
+                <th scope="col">Expires in</th>
+              </tr>
+            </thead>
+            <tbody id="mcast-groups"></tbody>
+          </table>
+        </div>
+        <p id="mcast-more" class="text-muted"></p>
+        <p id="mcast-none">No IPv4 multicast traffic or subscriptions seen yet.</p>
+        <p class="text-muted small mb-0">
+          This is what reaches this interface, which may not be everything. A switch that
+          snoops IGMP doesn't pass on other hosts' subscriptions: to see them, use a mirror
+          port, or run JitterTrap on the router or an inline bridge. Hosts subscribed before
+          the capture began appear when they next answer the querier.
+        </p>
+      </div>
+    </div>
+  </div>
+</div>

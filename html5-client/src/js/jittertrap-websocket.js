@@ -202,6 +202,7 @@
     console.log("iface: " + iface);
     $('#dev_select').val(iface);
     selectedIface = $('#dev_select').val();
+    JT.mcast.reset();
     JT.core.clearAllSeries();
     JT.charts.resetChart();
 
@@ -405,6 +406,7 @@
       if (params.iface === selectedIface) handleMsgUpdateStats(params);
     },
     toptalk: handleMsgToptalk,
+    mcast: (params) => JT.mcast.processMsg(params),
     dev_select: handleMsgDevSelect,
     iface_list: handleMsgIfaces,
     netem_params: handleMsgNetemParams,
