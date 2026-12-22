@@ -10,7 +10,7 @@
 %global jtmake BUILD_TYPE=release PKGLIBDIR=%{privlibdir} LICENSEDIR=%{_defaultlicensedir}/%{name}
 
 Name:           jittertrap
-Version:        0.09
+Version:        0.09.1
 Release:        1%{?dist}
 Summary:        Real-time network jitter, throughput and impairment analysis
 # jittertrap GPL-2.0-only; bundled: libdatachannel and libjuice MPL-2.0,
@@ -96,5 +96,8 @@ install -m 0644 LICENSE debian/copyright %{buildroot}%{_defaultlicensedir}/%{nam
 %{_sysusersdir}/jittertrap.conf
 
 %changelog
+* Tue Dec 22 2026 Andrew Cooks <acooks@rationali.st> - 0.09.1-1
+- Fix RTP video playback, and RTP loss and keyframe counts
+
 * Sat Dec 19 2026 Andrew Cooks <acooks@rationali.st> - 0.09-1
 - First RPM release

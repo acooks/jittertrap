@@ -1,3 +1,11 @@
+jittertrap (0.09.1) unstable; urgency=medium
+
+  * Fix RTP video playback: streams from hardware encoders, frames over
+    64 KiB, reordered packets, and several viewers at once.
+  * Fix the RTP loss and keyframe counts.
+
+ -- Andrew Cooks <acooks@rationali.st>  Tue, 22 Dec 2026 12:30:00 +1000
+
 jittertrap (0.09) unstable; urgency=medium
 
   * First release since 0.08: TCP RTT and window analysis, RTP video and
