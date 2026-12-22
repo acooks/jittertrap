@@ -1083,13 +1083,15 @@ int jt_srv_is_ready(void)
 static void send_mcast_each_second(void)
 {
 	static struct jt_msg_mcast msg; /* too big for the stack */
-	static time_t last;
+	static int64_t next_ms;
 	struct timespec now;
+	int64_t now_ms;
 
 	clock_gettime(CLOCK_MONOTONIC, &now);
-	if (now.tv_sec == last)
+	now_ms = (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+	if (now_ms < next_ms)
 		return;
-	last = now.tv_sec;
+	next_ms = now_ms + 1000;
 
 	tt_thread_get_mcast(&msg);
 	jt_srv_send(JT_MSG_MCAST_V1, &msg);
