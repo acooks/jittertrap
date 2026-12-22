@@ -173,6 +173,7 @@ static struct mcast_member *add_member(struct mcast_table *t,
 	struct mcast_member *m;
 
 	if (!grow(&members, g->num_members, MCAST_MAX_MEMBERS, sizeof(*m))) {
+		g->members_left_out = 1;
 		no_room(t, now);
 		return NULL;
 	}
@@ -243,8 +244,11 @@ static void old_report(struct mcast_table *t, struct in_addr src,
 		m->num_sources = m->more_sources = 0;
 		heard_from(t, m, msg->version, now);
 	}
-	/* The others heard it too, and won't answer themselves. Nor will those
-	 * that spoke v3, if they are asked in an older version. */
+	/* The others heard it too, those left out included, and won't answer
+	 * themselves. Nor will those that spoke v3, if they are asked in an
+	 * older version. */
+	if (g->members_left_out)
+		no_room(t, now);
 	for (unsigned int i = 0; i < g->num_members; i++) {
 		if (g->members[i].version < 3 || all_quiet)
 			g->members[i].expires = expires;

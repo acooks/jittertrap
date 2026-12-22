@@ -65,6 +65,7 @@ struct mcast_group {
 	struct in_addr addr;
 	struct mcast_member *members;
 	unsigned int num_members;
+	int members_left_out; /* There was no room for some, at some time */
 	struct mcast_sender *senders;
 	unsigned int num_senders;
 	uint64_t bytes; /* of all senders, forgotten ones too */

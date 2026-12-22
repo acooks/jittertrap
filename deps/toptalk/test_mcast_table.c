@@ -306,6 +306,21 @@ static void test_senders(void)
 	assert(!mcast_table_find(t, ip(G)));
 }
 
+/* Members left out that keep quiet, as another answers, are still missing */
+static void test_left_out(void)
+{
+	char addr[INET_ADDRSTRLEN];
+
+	for (int i = 0; i <= MCAST_MAX_MEMBERS; i++) {
+		assert(!mcast_table_is_incomplete(t, 0));
+		snprintf(addr, sizeof(addr), "10.1.0.%d", i);
+		old(addr, IGMP_REPORT, 2, G, 0);
+	}
+	old("10.1.0.0", IGMP_REPORT, 2, G, 200 * SEC);
+	assert(mcast_table_is_incomplete(t, 400 * SEC));
+	assert(!mcast_table_is_incomplete(t, 200 * SEC + DEFAULT_MEMBERSHIP));
+}
+
 /* More of everything than there is room for */
 static void test_limits(void)
 {
@@ -346,7 +361,7 @@ int main(void)
 	                          test_quiet_hosts, test_odd_queries,
 	                          test_many_sources, test_forged_queries,
 	                          test_presumed_by_own_timers, test_senders,
-	                          test_limits };
+	                          test_left_out, test_limits };
 
 	for (unsigned int i = 0; i < sizeof(tests) / sizeof(tests[0]); i++) {
 		t = mcast_table_new(0);
