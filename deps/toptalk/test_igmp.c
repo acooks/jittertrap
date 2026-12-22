@@ -16,20 +16,18 @@ static struct igmp_msg msg;
 static int parse(const uint8_t *data, size_t len)
 {
 	static uint8_t *copy;
-	uint32_t sum = 0;
 
 	free(copy);
 	copy = malloc(len ? len : 1);
 	assert(copy);
 	memcpy(copy, data, len);
 	if (len >= 4) {
+		uint16_t sum;
+
 		copy[2] = copy[3] = 0;
-		for (size_t i = 0; i < len; i++)
-			sum += i % 2 ? copy[i] : copy[i] << 8;
-		while (sum >> 16)
-			sum = (sum & 0xFFFF) + (sum >> 16);
-		copy[2] = ~sum >> 8 & 0xFF;
-		copy[3] = ~sum & 0xFF;
+		sum = igmp_checksum(copy, len);
+		copy[2] = sum >> 8;
+		copy[3] = sum & 0xFF;
 	}
 	return igmp_parse(copy, len, &msg);
 }

@@ -50,7 +50,6 @@ struct mcast_member {
 	uint8_t num_sources;
 	uint8_t more_sources;  /* There were some there was no room for */
 	struct in_addr sources[MCAST_MAX_SOURCES];
-	uint64_t last_report;
 	uint64_t presumed_from; /* When its own last report runs out */
 	uint64_t expires;       /* Later, if others reported since */
 };
@@ -86,7 +85,7 @@ struct mcast_querier {
 
 struct mcast_table;
 
-struct mcast_table *mcast_table_new(void); /* NULL if out of memory */
+struct mcast_table *mcast_table_new(uint64_t now); /* NULL if out of memory */
 void mcast_table_free(struct mcast_table *t);
 
 /* An IGMP message from the host src. Uses up msg's records. */
@@ -120,6 +119,9 @@ uint64_t mcast_table_membership_ms(const struct mcast_table *t);
 /* Whether the member's own report has run out, but it's still listed because
  * another reported: it may be keeping quiet, or be gone */
 int mcast_member_is_presumed(const struct mcast_member *m, uint64_t now);
+
+/* When it was made: nothing from before is in it */
+uint64_t mcast_table_since(const struct mcast_table *t);
 
 /* Groups, hosts and so on there was no room for */
 uint64_t mcast_table_dropped(const struct mcast_table *t);

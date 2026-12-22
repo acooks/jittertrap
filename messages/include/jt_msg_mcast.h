@@ -23,8 +23,6 @@ struct jt_mcast_querier {
 	int in_charge;
 	int interval_s;    /* Between its queries, as it tells; 0: it doesn't */
 	int seen_gap_s;    /* ...and as seen; 0: not two yet */
-	int max_resp_ms;
-	int left_s;
 };
 
 struct jt_mcast_member {
@@ -58,6 +56,7 @@ struct jt_mcast_group {
 struct jt_msg_mcast {
 	int capturing;     /* 0: nothing is known */
 	int64_t time_ms;   /* When this was so, by a clock of the server */
+	int64_t since_ms;  /* ...and when the capture began: counts are from there */
 	int total_groups;
 	int64_t dropped;   /* What the server had no room for, since it began */
 	int num_queriers;

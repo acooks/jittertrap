@@ -1078,11 +1078,10 @@ int jt_srv_is_ready(void)
 	return (g_jt_state == JT_STATE_RUNNING || g_jt_state == JT_STATE_PAUSED);
 }
 
-/* Counter for periodic pcap status updates */
-/* The ticks are more frequent the more clients there are */
-static void send_mcast_each_second(void)
+/* Whether a second has passed since this last said so. Not by counting ticks:
+ * the more clients there are, the more ticks. */
+static bool is_next_second(void)
 {
-	static struct jt_msg_mcast msg; /* too big for the stack */
 	static int64_t next_ms;
 	struct timespec now;
 	int64_t now_ms;
@@ -1090,15 +1089,18 @@ static void send_mcast_each_second(void)
 	clock_gettime(CLOCK_MONOTONIC, &now);
 	now_ms = (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
 	if (now_ms < next_ms)
-		return;
+		return false;
 	next_ms = now_ms + 1000;
+	return true;
+}
+
+static void send_mcast(void)
+{
+	static struct jt_msg_mcast msg; /* too big for the stack */
 
 	tt_thread_get_mcast(&msg);
 	jt_srv_send(JT_MSG_MCAST_V1, &msg);
 }
-
-static int pcap_status_tick = 0;
-#define PCAP_STATUS_INTERVAL 100  /* Send pcap status every 100 ticks (~1s) */
 
 int jt_server_tick(void)
 {
@@ -1121,16 +1123,13 @@ int jt_server_tick(void)
 		/* queue a stats msg (if there is one) */
 		jt_srv_send_stats();
 		jt_srv_send_tt();
-		send_mcast_each_second();
 
-		/* Periodically send pcap status and check WebRTC viewer timeouts */
-		pcap_status_tick++;
-		if (pcap_status_tick >= PCAP_STATUS_INTERVAL) {
+		if (is_next_second()) {
+			send_mcast();
 			jt_srv_send_pcap_status();
 #ifdef ENABLE_WEBRTC_PLAYBACK
 			webrtc_bridge_check_timeouts();
 #endif
-			pcap_status_tick = 0;
 		}
 		break;
 	case JT_STATE_PAUSED:

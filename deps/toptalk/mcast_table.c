@@ -9,17 +9,28 @@
 
 #define NUM_BUCKETS 256 /* a power of 2 */
 
+/* Not uthash, which exits when it's out of memory */
 struct mcast_table {
 	struct mcast_group *buckets[NUM_BUCKETS];
 	unsigned int num_groups;
 	struct mcast_querier queriers[MCAST_MAX_QUERIERS];
 	unsigned int num_queriers;
 	uint64_t dropped;
+	uint64_t since;
 };
 
-struct mcast_table *mcast_table_new(void)
+struct mcast_table *mcast_table_new(uint64_t now)
 {
-	return calloc(1, sizeof(struct mcast_table));
+	struct mcast_table *t = calloc(1, sizeof(*t));
+
+	if (t)
+		t->since = now;
+	return t;
+}
+
+uint64_t mcast_table_since(const struct mcast_table *t)
+{
+	return t->since;
 }
 
 static void free_group(struct mcast_group *g)
@@ -204,7 +215,6 @@ static void heard_from(const struct mcast_table *t, struct mcast_member *m,
                        uint8_t version, uint64_t now)
 {
 	m->version = version;
-	m->last_report = now;
 	m->expires = now + mcast_table_membership_ms(t);
 	m->presumed_from = m->expires;
 }
@@ -215,6 +225,7 @@ static void old_report(struct mcast_table *t, struct in_addr src,
 {
 	struct mcast_group *g = get_group(t, msg->group);
 	int all_quiet = asked_in_older(t);
+	uint64_t expires = now + mcast_table_membership_ms(t);
 	struct mcast_member *m;
 
 	if (!g)
@@ -231,8 +242,7 @@ static void old_report(struct mcast_table *t, struct in_addr src,
 	 * that spoke v3, if they are asked in an older version. */
 	for (unsigned int i = 0; i < g->num_members; i++) {
 		if (g->members[i].version < 3 || all_quiet)
-			g->members[i].expires =
-			    now + mcast_table_membership_ms(t);
+			g->members[i].expires = expires;
 	}
 }
 
@@ -344,13 +354,8 @@ static void query(struct mcast_table *t, struct in_addr src,
 
 	q->last_seen = now;
 	q->version = msg->version;
-	if (msg->version == 3) {
-		q->robustness = msg->robustness;
-		q->interval_sec = msg->interval_sec;
-	} else {
-		q->robustness = 0;
-		q->interval_sec = 0;
-	}
+	q->robustness = msg->robustness; /* 0 before v3, as is */
+	q->interval_sec = msg->interval_sec;
 	/* One about a group asks for an answer sooner than general ones do */
 	if (!msg->group.s_addr) {
 		q->max_resp_ms = msg->max_resp_ms;

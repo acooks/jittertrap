@@ -40,8 +40,7 @@ static int is_multicast(struct in_addr a)
 	return IN_MULTICAST(ntohl(a.s_addr));
 }
 
-/* Over the whole message, its checksum included, this is 0 */
-static uint16_t checksum(const uint8_t *data, size_t len)
+uint16_t igmp_checksum(const uint8_t *data, size_t len)
 {
 	uint32_t sum = 0;
 
@@ -137,7 +136,7 @@ static int parse_v3_report(const uint8_t *data, size_t len,
 
 int igmp_parse(const uint8_t *data, size_t len, struct igmp_msg *msg)
 {
-	if (len < HDR_LEN || checksum(data, len))
+	if (len < HDR_LEN || igmp_checksum(data, len))
 		return -1;
 
 	memset(msg, 0, sizeof(*msg));

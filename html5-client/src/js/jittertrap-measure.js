@@ -18,6 +18,7 @@
     // d is in bps. d3.format('.4s') uses 4 significant figures with SI prefix.
     return d3.format(".4s")(d) + " bps";
   };
+  my.formatBitrate = formatBitrate;
 
   // Format packet rate with SI prefix (e.g., 1.234 Mpps, 678.9 kpps)
   const formatPacketRate = function(d) {

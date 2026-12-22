@@ -202,7 +202,6 @@
     console.log("iface: " + iface);
     $('#dev_select').val(iface);
     selectedIface = $('#dev_select').val();
-    JT.mcast.reset();
     JT.core.clearAllSeries();
     JT.charts.resetChart();
 

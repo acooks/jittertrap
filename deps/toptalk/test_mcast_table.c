@@ -83,7 +83,7 @@ static void test_v2(void)
 	/* B's report keeps A, which stays quiet */
 	old(B, IGMP_REPORT, 2, G, 100 * SEC);
 	assert(member(G, A)->expires == 100 * SEC + DEFAULT_MEMBERSHIP);
-	assert(member(G, A)->last_report == 0);
+	assert(member(G, A)->presumed_from == DEFAULT_MEMBERSHIP);
 
 	old(B, IGMP_LEAVE, 2, G, 101 * SEC);
 	assert(!member(G, B) && member(G, A));
@@ -254,7 +254,7 @@ static void test_forged_queries(void)
 	assert(member(G, A)->expires == 1 * SEC + DEFAULT_MEMBERSHIP);
 	/* Also when it's the only one there is */
 	mcast_table_free(t);
-	t = mcast_table_new();
+	t = mcast_table_new(0);
 	ask("10.0.0.1", 3, "0.0.0.0", 100, 1, 1, 1 * SEC);
 	assert(mcast_table_membership_ms(t) == MCAST_MIN_LIFETIME_MS);
 
@@ -344,7 +344,7 @@ int main(void)
 	                          test_limits };
 
 	for (unsigned int i = 0; i < sizeof(tests) / sizeof(tests[0]); i++) {
-		t = mcast_table_new();
+		t = mcast_table_new(0);
 		assert(t);
 		tests[i]();
 		mcast_table_free(t);

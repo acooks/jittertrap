@@ -38,15 +38,13 @@ static int by_addr(const void *a, const void *b)
 }
 
 static void fill_querier(struct jt_mcast_querier *out,
-                         const struct mcast_querier *q, uint64_t now)
+                         const struct mcast_querier *q)
 {
 	addr_str(q->addr, out->addr);
 	out->version = q->version;
 	out->interval_s = (int)q->interval_sec;
 	out->seen_gap_s =
 	    q->prev_query ? seconds(q->prev_query, q->last_query) : 0;
-	out->max_resp_ms = (int)q->max_resp_ms;
-	out->left_s = seconds(now, q->expires);
 }
 
 static void fill_member(struct jt_mcast_member *out,
@@ -135,12 +133,13 @@ void mcast_msg_fill(struct jt_msg_mcast *m, const struct mcast_table *t,
 	memset(m, 0, sizeof(*m));
 	m->capturing = 1;
 	m->time_ms = (int64_t)now;
+	m->since_ms = (int64_t)mcast_table_since(t);
 	m->dropped = (int64_t)mcast_table_dropped(t);
 
 	queriers = mcast_table_queriers(t, &n);
 	m->num_queriers = min((int)n, JT_MCAST_MAX_QUERIERS);
 	for (int i = 0; i < m->num_queriers; i++) {
-		fill_querier(&m->queriers[i], &queriers[i], now);
+		fill_querier(&m->queriers[i], &queriers[i]);
 		m->queriers[i].in_charge = &queriers[i] == in_charge;
 	}
 

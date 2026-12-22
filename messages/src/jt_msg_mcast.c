@@ -9,10 +9,10 @@
 
 static const char *jt_mcast_test_msg =
     "{\"msg\":\"mcast\",\"p\":{\"capturing\":true,"
-    "\"time_ms\":86400000,\"total_groups\":3,"
+    "\"time_ms\":86400000,\"since_ms\":80000000,\"total_groups\":3,"
     "\"dropped\":0,\"queriers\":[{\"addr\":\"10.0.0.1\",\"version\":3,"
-    "\"in_charge\":true,\"interval_s\":125,\"seen_gap_s\":124,"
-    "\"max_resp_ms\":10000,\"left_s\":200}],\"groups\":["
+    "\"in_charge\":true,\"interval_s\":125,\"seen_gap_s\":124}],"
+    "\"groups\":["
     "{\"addr\":\"232.1.1.1\",\"total_members\":1,\"total_senders\":0,"
     "\"bytes\":0,\"left_s\":250,"
     "\"members\":[{\"addr\":\"10.0.0.2\",\"version\":3,\"exclude\":false,"
@@ -93,9 +93,7 @@ static int unpack_querier(json_t *j, struct jt_mcast_querier *q)
 	       get_int(j, "version", &q->version) ||
 	       get_bool(j, "in_charge", &q->in_charge) ||
 	       get_int(j, "interval_s", &q->interval_s) ||
-	       get_int(j, "seen_gap_s", &q->seen_gap_s) ||
-	       get_int(j, "max_resp_ms", &q->max_resp_ms) ||
-	       get_int(j, "left_s", &q->left_s);
+	       get_int(j, "seen_gap_s", &q->seen_gap_s);
 }
 
 static int unpack_member(json_t *j, struct jt_mcast_member *m)
@@ -182,6 +180,7 @@ int jt_mcast_unpacker(json_t *root, void **data)
 	/* From the other end of a websocket: refuse what is malformed */
 	if (get_bool(p, "capturing", &m->capturing) ||
 	    get_int64(p, "time_ms", &m->time_ms) ||
+	    get_int64(p, "since_ms", &m->since_ms) ||
 	    get_int(p, "total_groups", &m->total_groups) ||
 	    get_int64(p, "dropped", &m->dropped) ||
 	    !json_is_array(queriers) || !json_is_array(groups))
@@ -257,13 +256,11 @@ int jt_mcast_packer(void *data, char **out)
 		const struct jt_mcast_querier *q = &m->queriers[i];
 
 		json_array_append_new(
-		    queriers, json_pack("{s:s, s:i, s:b, s:i, s:i, s:i, s:i}",
+		    queriers, json_pack("{s:s, s:i, s:b, s:i, s:i}",
 		                        "addr", q->addr, "version", q->version,
 		                        "in_charge", q->in_charge,
 		                        "interval_s", q->interval_s,
-		                        "seen_gap_s", q->seen_gap_s,
-		                        "max_resp_ms", q->max_resp_ms,
-		                        "left_s", q->left_s));
+		                        "seen_gap_s", q->seen_gap_s));
 	}
 	for (int i = 0; i < m->num_groups; i++) {
 		const struct jt_mcast_group *g = &m->groups[i];
@@ -272,10 +269,11 @@ int jt_mcast_packer(void *data, char **out)
 		members += g->num_members;
 		senders += g->num_senders;
 	}
-	msg = json_pack("{s:s, s:{s:b, s:I, s:i, s:I, s:o, s:o}}",
+	msg = json_pack("{s:s, s:{s:b, s:I, s:I, s:i, s:I, s:o, s:o}}",
 	                "msg", jt_messages[JT_MSG_MCAST_V1].key, "p",
 	                "capturing", m->capturing,
 	                "time_ms", (json_int_t)m->time_ms,
+	                "since_ms", (json_int_t)m->since_ms,
 	                "total_groups", m->total_groups,
 	                "dropped", (json_int_t)m->dropped,
 	                "queriers", queriers, "groups", groups);

@@ -225,7 +225,7 @@ static void test_mcast_max_size(void)
 	char *s;
 
 	m.total_groups = INT_MAX;
-	m.time_ms = INT64_MAX;
+	m.time_ms = m.since_ms = INT64_MAX;
 	m.dropped = INT64_MAX;
 	m.num_queriers = JT_MCAST_MAX_QUERIERS;
 	m.num_groups = JT_MCAST_MAX_GROUPS;
@@ -233,8 +233,7 @@ static void test_mcast_max_size(void)
 	m.num_senders = JT_MCAST_MAX_SENDERS;
 	for (int i = 0; i < JT_MCAST_MAX_QUERIERS; i++) {
 		m.queriers[i] = (struct jt_mcast_querier){
-			.version = 3, .interval_s = 31744, .seen_gap_s = 99999,
-			.max_resp_ms = 3174400, .left_s = 3600 };
+			.version = 3, .interval_s = 31744, .seen_gap_s = 99999 };
 		strcpy(m.queriers[i].addr, addr);
 	}
 	for (int i = 0; i < JT_MCAST_MAX_GROUPS; i++) {

@@ -8,17 +8,6 @@
 
   my.mcast = {};
 
-  const formatRate = (bps) => {
-    const units = ['bit/s', 'kbit/s', 'Mbit/s', 'Gbit/s'];
-    let i = 0;
-    /* From 999.5, three digits would be 1.00e+3 */
-    while (bps >= 999.5 && i < units.length - 1) {
-      bps /= 1000;
-      i++;
-    }
-    return (i && bps < 999.5 ? bps.toPrecision(3) : Math.round(bps)) + ' ' + units[i];
-  };
-
   const formatTime = (s) =>
     s < 60 ? s + ' s' : Math.floor(s / 60) + ' min' + (s % 60 ? ' ' + s % 60 + ' s' : '');
 
@@ -52,14 +41,19 @@
   const createModel = () => {
     let last = new Map(); /* "group" or "group sender" -> bytes */
     let lastTime = 0;
+    let since = 0;
 
     return (p) => {
+      if (p.since_ms !== since) {
+        last.clear(); /* another capture: counts start again */
+        since = p.since_ms;
+      }
       const seconds = (p.time_ms - lastTime) / 1000;
       const current = new Map();
       const rate = (key, bytes) => {
         const more = bytes - last.get(key); /* NaN if it's new */
         current.set(key, bytes);
-        /* Fewer: forgotten and seen again since, or another interface */
+        /* Fewer: forgotten and seen again since */
         return more >= 0 && seconds > 0 ? 8 * more / seconds : null;
       };
 
@@ -75,7 +69,7 @@
   };
 
   /* For the tests */
-  my.mcast.internals = { formatRate, formatTime, formatSources, formatQueriers, createModel };
+  my.mcast.internals = { formatTime, formatSources, formatQueriers, createModel };
 
   /* All text is set as text, never parsed as HTML */
   const cell = (text, className) => $('<td>').text(text).addClass(className || '');
@@ -98,7 +92,7 @@
 
   const details = (g) => {
     const senders = g.senders.map((s) => $('<tr>').append(
-      cell(s.addr), cell(s.bps === null ? '' : formatRate(s.bps)),
+      cell(s.addr), cell(s.bps === null ? '' : my.formatBitrate(s.bps)),
       cell(s.packets.toLocaleString()),
       cell(s.idle_s > 1 ? formatTime(s.idle_s) + ' ago' : 'now')));
 
@@ -120,15 +114,17 @@
 
   const rows = new Map(); /* group address -> its rows in the page */
   let nextId = 0;
-  let model = createModel();
+  const model = createModel();
   let shown = null;
 
-  const fillDetails = (row, g) => {
-    const open = row.$toggle.attr('aria-expanded') === 'true';
-    row.$details.toggle(open);
-    row.$detailsCell.empty();
-    if (open) {
-      row.$detailsCell.append(details(g));
+  const isOpen = (row) => row.$toggle.attr('aria-expanded') === 'true';
+
+  const fillDetails = (row, g) => row.$detailsCell.empty().append(details(g));
+
+  /* Most don't change from one message to the next */
+  const setText = ($cell, text) => {
+    if ($cell.text() !== String(text)) {
+      $cell.text(text);
     }
   };
 
@@ -145,9 +141,12 @@
     row.$details = $('<tr class="mcast-details">').attr('id', id)
       .append(row.$detailsCell).hide();
     row.$toggle.on('click', () => {
-      row.$toggle.attr('aria-expanded',
-                       row.$toggle.attr('aria-expanded') !== 'true');
-      fillDetails(row, shown.groups.find((g) => g.addr === addr));
+      const open = !isOpen(row);
+      row.$toggle.attr('aria-expanded', open);
+      row.$details.toggle(open);
+      if (open) {
+        fillDetails(row, shown.groups.find((g) => g.addr === addr));
+      }
     });
     rows.set(addr, row);
     return row;
@@ -166,6 +165,7 @@
     $('#mcast-count').text(p.total_groups);
     $('#mcast-table').toggle(p.groups.length > 0);
     $('#mcast-none').toggle(p.groups.length === 0);
+    $('#mcast-dropped').toggle(p.dropped > 0);
     $('#mcast-more').toggle(p.total_groups > p.groups.length)
       .text('and ' + (p.total_groups - p.groups.length) + ' more groups');
 
@@ -178,20 +178,23 @@
     }
     /* The message has them in order of address */
     p.groups.forEach((g) => {
-      const isNew = !rows.has(g.addr);
-      const row = rows.get(g.addr) || addRow(g.addr);
-
-      if (isNew && $last) {
-        $last.after(row.$main, row.$details);
-      } else if (isNew) {
-        $('#mcast-groups').prepend(row.$main, row.$details);
+      let row = rows.get(g.addr);
+      if (!row) {
+        row = addRow(g.addr);
+        if ($last) {
+          $last.after(row.$main, row.$details);
+        } else {
+          $('#mcast-groups').prepend(row.$main, row.$details);
+        }
       }
       $last = row.$details;
-      row.$senders.text(g.total_senders);
-      row.$members.text(g.total_members);
-      row.$rate.text(g.bps === null ? '' : formatRate(g.bps));
-      row.$left.text(g.total_members ? formatTime(g.left_s) : '');
-      fillDetails(row, g);
+      setText(row.$senders, g.total_senders);
+      setText(row.$members, g.total_members);
+      setText(row.$rate, g.bps === null ? '' : my.formatBitrate(g.bps));
+      setText(row.$left, g.total_members ? formatTime(g.left_s) : '');
+      if (isOpen(row)) {
+        fillDetails(row, g);
+      }
     });
   };
 
@@ -200,11 +203,6 @@
     if ($('#mcastPanel').hasClass('active')) {
       render();
     }
-  };
-
-  /* Another interface: don't take rates from the last one's counts */
-  my.mcast.reset = () => {
-    model = createModel();
   };
 
   $(document).ready(() => {

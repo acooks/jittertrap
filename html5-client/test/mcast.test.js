@@ -9,10 +9,10 @@ const vm = require('vm');
 const file = path.join(__dirname, '../src/js/jittertrap-mcast.js');
 const ctx = vm.createContext({ JT: {}, $: () => ({ ready() {} }), document: {} });
 vm.runInContext(fs.readFileSync(file, 'utf8'), ctx, { filename: file });
-const { formatRate, formatTime, formatSources, formatQueriers, createModel } = ctx.JT.mcast.internals;
+const { formatTime, formatSources, formatQueriers, createModel } = ctx.JT.mcast.internals;
 
-const message = (time_ms, bytes, senders) => ({
-  capturing: true, queriers: [], time_ms,
+const message = (time_ms, bytes, senders, since_ms = 500) => ({
+  capturing: true, queriers: [], time_ms, since_ms,
   groups: [{ addr: '239.1.1.1', bytes, total_senders: senders.length, senders, members: [] }],
 });
 const sender = (addr, bytes) => ({ addr, bytes, packets: 1, idle_s: 0 });
@@ -36,11 +36,13 @@ test('no rate from a count that starts again, or without senders', () => {
   assert.strictEqual(model(message(3000, 100, [])).groups[0].bps, null);
 });
 
+test('no rate across captures', () => {
+  const model = createModel();
+  model(message(1000, 5000, [sender('a', 5000)]));
+  assert.strictEqual(model(message(2000, 9000, [sender('a', 9000)], 1500)).groups[0].bps, null);
+});
+
 test('text', () => {
-  assert.strictEqual(formatRate(999.4), '999 bit/s');
-  assert.strictEqual(formatRate(1.5e6), '1.50 Mbit/s');
-  assert.strictEqual(formatRate(999700), '1.00 Mbit/s');
-  assert.strictEqual(formatRate(2.5e13), '25000 Gbit/s');
   assert.strictEqual(formatTime(59), '59 s');
   assert.strictEqual(formatTime(260), '4 min 20 s');
 

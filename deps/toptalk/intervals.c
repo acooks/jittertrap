@@ -1436,6 +1436,16 @@ static void update_stats_tables(struct flow_pkt *pkt)
  * Benchmark hooks: expose internals for performance testing.
  */
 
+/* To a few ms, but doesn't go back when the time is set, as the packets'
+ * timestamps can */
+static uint64_t mcast_now_ms(void)
+{
+	struct timespec ts;
+
+	clock_gettime(CLOCK_MONOTONIC_COARSE, &ts);
+	return (uint64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
 /* Start with an empty table, or none */
 static void mcast_reset(struct mcast_table *t)
 {
@@ -1451,7 +1461,7 @@ static void mcast_reset(struct mcast_table *t)
 /* What handle_packet keeps per flow beyond the stats tables */
 static void trackers_init(void)
 {
-	mcast_reset(mcast_table_new());
+	mcast_reset(mcast_table_new(mcast_now_ms()));
 	tcp_rtt_init();
 	tcp_window_init();
 	video_metrics_init();
@@ -1655,16 +1665,6 @@ static const uint8_t *get_udp_payload(const struct pcap_pkthdr *h,
 	return *payload_len ? payload : NULL;
 }
 
-/* To a few ms, but doesn't go back when the time is set, as the packets'
- * timestamps can */
-static uint64_t mcast_now_ms(void)
-{
-	struct timespec ts;
-
-	clock_gettime(CLOCK_MONOTONIC_COARSE, &ts);
-	return (uint64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
-}
-
 static void track_multicast(const struct flow_pkt *pkt, const uint8_t *wirebits)
 {
 	const struct flow *f = &pkt->flow_rec.flow;
@@ -1674,8 +1674,8 @@ static void track_multicast(const struct flow_pkt *pkt, const uint8_t *wirebits)
 	if (f->ethertype != ETHERTYPE_IP ||
 	    (!is_igmp && !IN_MULTICAST(ntohl(f->dst_ip.s_addr))))
 		return;
-	if (is_igmp && (!pkt->igmp_len ||
-	                igmp_parse(wirebits + pkt->igmp_offset, pkt->igmp_len,
+	if (is_igmp && (!pkt->l4_len ||
+	                igmp_parse(wirebits + pkt->l4_offset, pkt->l4_len,
 	                           &msg)))
 		return;
 
@@ -2162,7 +2162,7 @@ int tt_intervals_init(struct tt_thread_info *ti)
 	return 0;
 
 cleanup:
-	mcast_reset(NULL); /* nothing is being captured */
+	trackers_cleanup();
 	free(ti->priv);
 	ti->priv = NULL;
 	return 1;

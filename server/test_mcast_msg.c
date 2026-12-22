@@ -31,7 +31,7 @@ static void join(struct mcast_table *t, uint32_t host, uint32_t group)
 
 static void test_one(void)
 {
-	struct mcast_table *t = mcast_table_new();
+	struct mcast_table *t = mcast_table_new(500);
 	struct igmp_msg query = { .kind = IGMP_QUERY, .version = 2,
 	                          .max_resp_ms = 10000 };
 
@@ -41,6 +41,7 @@ static void test_one(void)
 	mcast_table_data(t, ip(0x0A000003), ip(0xEF010101), 100, 1000);
 
 	mcast_msg_fill(&m, t, 61000);
+	assert(m.time_ms == 61000 && m.since_ms == 500);
 	assert(m.capturing && m.total_groups == 2 && m.num_groups == 2);
 	assert(m.num_queriers == 1 && m.queriers[0].in_charge);
 	assert(m.queriers[0].seen_gap_s == 60);
@@ -57,7 +58,7 @@ static void test_one(void)
 /* More than fits: the totals still say how many there are */
 static void test_full(void)
 {
-	struct mcast_table *t = mcast_table_new();
+	struct mcast_table *t = mcast_table_new(500);
 	int members = 0;
 	char *s;
 
@@ -80,7 +81,7 @@ static void test_full(void)
 	mcast_table_free(t);
 
 	/* With places to spare, the big ones share them */
-	t = mcast_table_new();
+	t = mcast_table_new(500);
 	for (uint32_t h = 0; h < 100; h++) {
 		join(t, 0x0A000001 + h, 0xEF000001);
 		join(t, 0x0A000001 + h, 0xEF000002);

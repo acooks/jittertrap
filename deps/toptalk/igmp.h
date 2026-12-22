@@ -74,6 +74,10 @@ int igmp_parse(const uint8_t *data, size_t len, struct igmp_msg *msg);
  */
 int igmp_next_record(struct igmp_msg *msg, struct igmp_record *rec);
 
+/* The checksum to put in a message in which it's still 0. Of a message with the
+ * right one in it, this is 0. */
+uint16_t igmp_checksum(const uint8_t *data, size_t len);
+
 /* The i'th of the sources of a query or a record */
 struct in_addr igmp_source(const uint8_t *sources, unsigned int i);
 
