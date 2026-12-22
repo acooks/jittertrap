@@ -18,9 +18,11 @@
 #define RTP_REORDER_HOLD_MS 50
 #define RTP_REORDER_SLOTS 1024 /* a power of 2 */
 
-/* In a row, to go on from them: late ones may be just late */
+/* In a row, to go on from them: late ones may be just late, or copies, so
+ * for those the stream must also have stopped */
 #define RTP_REORDER_FAR_RUN 2
 #define RTP_REORDER_LATE_RUN 8
+#define RTP_REORDER_STOPPED_MS 500
 /* ...each this close to the one before, as they can be reordered too */
 #define RTP_REORDER_RUN_STEP 64
 
@@ -37,6 +39,7 @@ struct rtp_reorder {
 	struct rtp_reorder_packet slots[RTP_REORDER_SLOTS]; /* by seq. number */
 	struct rtp_reorder_packet aside[RTP_REORDER_LATE_RUN];
 	int num_aside;
+	uint64_t last_ms; /* when one last came that belongs */
 };
 
 /* Takes the packets in order; lost is set if any are missing before this one */

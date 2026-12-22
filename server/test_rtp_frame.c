@@ -106,6 +106,9 @@ static void test_starts(struct rtp_frame *f)
 	rtp_frame_reset(f, 0);
 	assert(STARTS(f, 0x67, 1, 2, 3));
 	assert(STARTS(f, 0x06, 5, 1, 1, 0x80));
+	assert(STARTS(f, 0x09, 0xf0)); /* AUD */
+	assert(!STARTS(f, 0x7c, 0x85)); /* cut short */
+	assert(!STARTS(f, 0x78, 0, 2));
 	assert(STARTS(f, 0x78, 0, 2, 0x67, 1));  /* STAP-A */
 	assert(STARTS(f, 0x65, 0x88, 1, 2));     /* first_mb_in_slice 0 */
 	assert(!STARTS(f, 0x65, 0x48, 1, 2));    /* ...not 0 */
@@ -116,6 +119,7 @@ static void test_starts(struct rtp_frame *f)
 	rtp_frame_reset(f, 1);
 	assert(STARTS(f, 0x40, 1, 2, 3, 4));
 	assert(STARTS(f, 0x4e, 1, 5, 1, 1));
+	assert(STARTS(f, 0x46, 1, 0x50)); /* AUD */
 	assert(STARTS(f, 0x02, 1, 0x80, 1, 2));  /* first_slice_segment */
 	assert(!STARTS(f, 0x02, 1, 0x40, 1, 2));
 	assert(STARTS(f, 0x62, 1, 0x93, 0x80, 1)); /* FU */

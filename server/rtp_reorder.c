@@ -86,10 +86,6 @@ static void resync(struct rtp_reorder *r, uint64_t now_ms,
 		struct rtp_reorder_packet *slot =
 		    SLOT(r, seq_of(r->aside[i].data));
 
-		if (slot->data) { /* a duplicate */
-			free(r->aside[i].data);
-			continue;
-		}
 		*slot = r->aside[i];
 		r->held++;
 	}
@@ -101,6 +97,10 @@ static void resync(struct rtp_reorder *r, uint64_t now_ms,
 static int set_aside(struct rtp_reorder *r, const uint8_t *packet, size_t len,
                      uint64_t now_ms, int run)
 {
+	for (int i = 0; i < r->num_aside; i++) {
+		if (seq_of(r->aside[i].data) == seq_of(packet))
+			return 0; /* a duplicate */
+	}
 	if (r->num_aside &&
 	    abs(seq_diff(seq_of(packet),
 	                 seq_of(r->aside[r->num_aside - 1].data))) >
@@ -120,17 +120,24 @@ void rtp_reorder_add(struct rtp_reorder *r, const uint8_t *packet, size_t len,
 	if (!r->started) {
 		r->started = 1;
 		r->next = seq;
+		r->last_ms = now_ms;
 	}
 
 	ahead = seq_diff(seq, r->next);
 	if (ahead < 0 || ahead >= RTP_REORDER_SLOTS) {
 		int late = ahead < 0 && ahead > -RTP_REORDER_SLOTS;
 
+		if (late && now_ms - r->last_ms < RTP_REORDER_STOPPED_MS)
+			return;
 		if (set_aside(r, packet, len, now_ms,
-		              late ? RTP_REORDER_LATE_RUN : RTP_REORDER_FAR_RUN))
+		              late ? RTP_REORDER_LATE_RUN
+		                   : RTP_REORDER_FAR_RUN)) {
 			resync(r, now_ms, deliver, ctx);
+			r->last_ms = now_ms;
+		}
 	} else {
 		drop_aside(r);
+		r->last_ms = now_ms;
 		if (ahead == 0) {
 			deliver(ctx, packet, len, 0);
 			r->next++;

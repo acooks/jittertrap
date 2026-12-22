@@ -79,26 +79,42 @@ int main(void)
 	add(&r, 5002, 200);
 	expect("!14 !5000 5001 5002 ");
 
-	/* A source that starts again just behind (a capture in a loop) */
-	for (int i = 0; i < RTP_REORDER_LATE_RUN - 1; i++)
-		add(&r, 4500 + i, 200);
+	/* A stray that was captured twice is still a stray */
+	add(&r, 30000, 200);
+	add(&r, 30000, 200);
+	add(&r, 5003, 200);
+	expect("5003 ");
+
+	/* A second copy of the stream, a burst behind */
+	for (int i = 4990; i < 5004; i++)
+		add(&r, i, 230);
+	add(&r, 5004, 233);
+	expect("5004 ");
+
+	/* A source that starts again just behind (a capture in a loop): once
+	 * it's clear that the old numbers don't go on */
+	for (int i = 0; i < 20; i++)
+		add(&r, 4480 + i, 240);
 	expect("");
-	add(&r, 4500 + RTP_REORDER_LATE_RUN - 1, 200);
-	add(&r, 4500 + RTP_REORDER_LATE_RUN, 200);
+	for (int i = 0; i < RTP_REORDER_LATE_RUN - 1; i++)
+		add(&r, 4500 + i, 233 + RTP_REORDER_STOPPED_MS);
+	expect("");
+	for (int i = RTP_REORDER_LATE_RUN - 1; i < 9; i++)
+		add(&r, 4500 + i, 233 + RTP_REORDER_STOPPED_MS);
 	expect("!4500 4501 4502 4503 4504 4505 4506 4507 4508 ");
 
 	/* Every packet twice */
 	for (int i = 4509; i < 4530; i++) {
-		add(&r, i, 200);
-		add(&r, i, 200);
+		add(&r, i, 800);
+		add(&r, i, 800);
 	}
 	assert(!strchr(got, '!') && strstr(got, "4528 4529 "));
 	got[0] = '\0';
 
 	/* As far ahead as can be held */
-	add(&r, 4529 + RTP_REORDER_SLOTS, 200);
+	add(&r, 4529 + RTP_REORDER_SLOTS, 800);
 	expect("");
-	add(&r, 4530, 200);
+	add(&r, 4530, 800);
 	expect("4530 ");
 
 	rtp_reorder_reset(&r);

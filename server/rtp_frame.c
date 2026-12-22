@@ -218,15 +218,18 @@ int rtp_frame_starts_with(const struct rtp_frame *f, const uint8_t *payload,
 	uint8_t nal[3];
 	int type;
 
-	if (len < hdr_len + 3)
+	if (len < hdr_len)
 		return 0;
 	type = nal_type(f, payload[0]);
 
 	if (type == (f->h265 ? H265_NAL_AP : H264_NAL_STAP_A))
-		return nal_starts_frame(f, payload + hdr_len + 2,
+		return len > hdr_len + 2 &&
+		       nal_starts_frame(f, payload + hdr_len + 2,
 		                        len - hdr_len - 2);
 	if (type != (f->h265 ? H265_NAL_FU : H264_NAL_FU_A))
 		return nal_starts_frame(f, payload, len);
+	if (len < hdr_len + 3)
+		return 0;
 	if (!(payload[hdr_len] & 0x80))
 		return 0;
 	/* As the NAL unit it is the start of */

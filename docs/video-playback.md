@@ -18,9 +18,9 @@ This approach provides sub-second latency playback without requiring any plugins
 | Codec | Browser Support |
 |-------|-----------------|
 | H.264 | All modern browsers (Chrome, Firefox, Edge, Safari) |
-| H.265/HEVC | Chrome 136+, Safari, Edge 136+ |
+| H.265/HEVC | Safari; Chrome 136+ and Edge 136+ with hardware decoding |
 
-**Note:** H.265/HEVC WebRTC support was added to Chrome in version 136 (May 2025). Older browsers will show an error when attempting to play H.265 streams.
+**Note:** H.265/HEVC WebRTC support was added to Chrome in version 136 (May 2025). It decodes H.265 only in hardware, so the computer's graphics hardware and driver must support it; on Linux they often don't. JitterTrap shows an error when the browser can't play H.265.
 
 VP8, VP9, and AV1 streams are detected by JitterTrap but WebRTC playback is not yet implemented for these codecs.
 
@@ -49,7 +49,7 @@ When you start playback on an already-running stream, JitterTrap waits for the n
 
 ### Reordered and Lost Packets
 
-Packets that arrive out of order are put back in order, waiting up to 50 ms for a missing one. A frame that lost a packet is not shown. The frames after it build on it, so the picture can still show damage until the next keyframe: that is what the stream's receiver has to deal with too.
+Packets that arrive out of order are put back in order, waiting up to 50 ms for a missing one. A frame that lost a packet is not shown, unless it's a keyframe: a damaged one is still a better start for the frames after it than an old picture. The frames after a missing one build on it, so the picture can still show damage until the next keyframe: that is what the stream's receiver has to deal with too.
 
 ### Parameter Set Handling
 
@@ -90,10 +90,12 @@ make LIBDATACHANNEL_DIR=/usr
 The source stream may not be sending keyframes, or the keyframe interval is very long. Try waiting longer or check that the source is actively streaming. If the stream loses packets, its keyframes may arrive damaged: playback then starts with the second one, and shows the damage.
 
 ### "Codec not supported" error
-Your browser doesn't support the stream's codec via WebRTC. For H.265, use Chrome 136+ or Safari.
+Your browser doesn't support the stream's codec via WebRTC. For H.265, use Safari, or Chrome 136+ on a computer that can decode H.265 in hardware (`chrome://gpu` lists it under "Video Acceleration Information").
 
 ### Video freezes periodically
 This may indicate packet loss between JitterTrap and the video source. Check the jitter and packet loss statistics in the flow details.
+
+If no loss is shown there, the browser may be dropping packets. Firefox does with very large keyframes (seen with a 60 Mbit/s stream); try Chrome.
 
 ### No play button appears
 JitterTrap may not have detected the stream as video. Ensure it's a valid RTP stream with a recognized payload type.

@@ -764,10 +764,13 @@ static void send_frame(struct webrtc_viewer *v, int track,
 
 	if (v->waiting_for_keyframe && !info.can_start)
 		return;
-	/* A damaged frame does more harm than the last one shown again. But
-	 * where large keyframes rarely come whole, start with a damaged one. */
-	if (info.damaged && (!v->waiting_for_keyframe ||
-	                     ++v->damaged_keyframes < MAX_DAMAGED_KEYFRAMES))
+	/* A damaged frame does more harm than the last one shown again. But a
+	 * damaged keyframe is better than the frames after it building on old
+	 * ones; and where they rarely come whole, start with one. */
+	if (info.damaged && !info.can_start)
+		return;
+	if (info.damaged && v->waiting_for_keyframe &&
+	    ++v->damaged_keyframes < MAX_DAMAGED_KEYFRAMES)
 		return;
 	v->waiting_for_keyframe = 0;
 
