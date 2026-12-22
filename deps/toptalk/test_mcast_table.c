@@ -528,10 +528,52 @@ static void test_several_queriers(void)
 	ask_v2(A, 255 * SEC);
 	assert(!problems(256 * SEC).several);
 	/* The other goes on */
-	ask_v2(B, 251 * SEC);
 	ask_v2(B, 376 * SEC);
+	assert(problems(377 * SEC).several);
 	ask_v2(A, 380 * SEC);
-	assert(problems(381 * SEC).several);
+	assert(problems(500 * SEC).several);
+	/* Until it stops */
+	ask_v2(A, 505 * SEC);
+	ask_v2(A, 630 * SEC);
+	assert(!problems(900 * SEC).several);
+}
+
+/* With other intervals it doesn't come and go, though they ask by turns */
+static void test_several_at_odds(void)
+{
+	for (int now = 1; now < 1000; now++) {
+		if (now % 125 == 0)
+			ask_v2(A, now * SEC);
+		if (now % 60 == 0)
+			ask_v2(B, now * SEC);
+		assert(problems(now * SEC).several == (now >= 300));
+	}
+}
+
+/* One that starts asks twice before it can have heard the one in charge */
+static void test_querier_starts(void)
+{
+	ask_v2(A, 1 * SEC);
+	ask_v2(A, 126 * SEC);
+	ask_v2(B, 130 * SEC);
+	ask_v2(B, 161 * SEC);
+	ask_v2(A, 251 * SEC);
+	assert(!problems(252 * SEC).several);
+}
+
+/* A host leaves after its subscription ran out here */
+static void test_late_leave(void)
+{
+	for (int version = 2; version <= 3; version++) {
+		old(B, IGMP_REPORT, 2, G, version * 1000 * SEC);
+		mcast_table_expire(t, (version * 1000 + 300) * SEC);
+		assert(ran_out());
+		if (version == 2)
+			old(B, IGMP_LEAVE, 2, G, 2301 * SEC);
+		else
+			v3(B, IGMP_TO_INCLUDE, G, NULL, 3301 * SEC);
+		assert(!ran_out());
+	}
 }
 
 /* As above, but the one in charge is gone, and the other takes over */
@@ -553,7 +595,7 @@ static void test_several_on_a_bridge(void)
 		ask_v2(B, (1 + 125 * i) * SEC + 3);
 		ask_v2(A, (5 + 125 * i) * SEC);
 		ask_v2(A, (5 + 125 * i) * SEC + 3);
-		assert(problems((6 + 125 * i) * SEC).several == (i > 0));
+		assert(problems((6 + 125 * i) * SEC).several == (i > 1));
 	}
 }
 
@@ -567,6 +609,8 @@ int main(void)
 	                          test_ran_out, test_no_querier,
 	                          test_rare_queries, test_usual_queries,
 	                          test_several_queriers, test_failover,
+	                          test_several_at_odds, test_querier_starts,
+	                          test_late_leave,
 	                          test_several_on_a_bridge, test_ended_groups,
 	                          test_ended_group_is_forgotten, test_weight };
 

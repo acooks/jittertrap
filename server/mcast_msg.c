@@ -213,6 +213,8 @@ static void fill_group_lists(struct jt_msg_mcast *m,
 static int has_problem(const struct mcast_table *t, const struct mcast_group *g,
                        uint64_t now)
 {
+	if (!g->num_members && !g->num_senders)
+		return 0; /* It's over: others matter more */
 	if (num_overdue(t, g, now))
 		return 1;
 	for (unsigned int i = 0; i < g->num_senders; i++) {

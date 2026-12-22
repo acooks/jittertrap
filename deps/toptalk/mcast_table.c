@@ -24,6 +24,7 @@ struct mcast_table {
 	struct mcast_querier queriers[MCAST_MAX_QUERIERS];
 	unsigned int num_queriers;
 	struct general_query queries[NUM_QUERIES]; /* by any querier, last first */
+	uint64_t several_until; /* More than one querier goes on asking */
 	uint64_t incomplete_until;
 	uint64_t since;
 	uint64_t faded; /* Until when recent_bytes are */
@@ -304,6 +305,8 @@ static void v3_record(struct mcast_table *t, struct in_addr src,
 	struct mcast_member *m = g ? find_member(g, src) : NULL;
 
 	if (!m) {
+		if (g && rec->type == IGMP_TO_INCLUDE && !rec->num_sources)
+			g->ran_out = 0; /* as in v2 */
 		/* Leaving, or blocking a source, without having joined */
 		if (rec->type == IGMP_BLOCK_OLD ||
 		    ((rec->type == IGMP_IS_INCLUDE ||
@@ -410,6 +413,36 @@ static void general_query(struct mcast_table *t, uint64_t max_resp_ms,
 	t->queries[0] = (struct general_query){ now, max_resp_ms };
 }
 
+/* Whether q, which asks now, must have heard p's query at that time */
+static int has_heard(const struct mcast_querier *q, uint64_t query,
+                     uint64_t now)
+{
+	return query > q->first_query &&
+	       now > query + MCAST_DEFAULT_MAX_RESP_MS;
+}
+
+/* q asks. It shouldn't if it has heard one with a lower address, unless that
+ * one is late: then q takes over. */
+static void check_several(struct mcast_table *t, const struct mcast_querier *q,
+                          uint64_t now)
+{
+	for (unsigned int i = 0; i < t->num_queriers; i++) {
+		const struct mcast_querier *p = &t->queriers[i];
+
+		if (!p->addr.s_addr || !p->prev_query ||
+		    ntohl(p->addr.s_addr) >= ntohl(q->addr.s_addr))
+			continue;
+		if (now - p->last_query <= p->last_query - p->prev_query +
+		                           MCAST_ANSWER_GRACE_MS &&
+		    (has_heard(q, p->last_query, now) ||
+		     has_heard(q, p->prev_query, now)))
+			/* Until q should have asked again, twice */
+			t->several_until =
+			    now + limit_lifetime(2 * (now - q->last_query) +
+			                         MCAST_DEFAULT_MAX_RESP_MS);
+	}
+}
+
 static void query(struct mcast_table *t, struct in_addr src,
                   const struct igmp_msg *msg, uint64_t now)
 {
@@ -425,7 +458,10 @@ static void query(struct mcast_table *t, struct in_addr src,
 	/* One about a group asks for an answer sooner than general ones do */
 	if (!msg->group.s_addr) {
 		q->max_resp_ms = msg->max_resp_ms;
+		if (!q->first_query)
+			q->first_query = now;
 		if (!is_same_query(q->last_query, now)) {
+			check_several(t, q, now);
 			q->prev_query = q->last_query;
 			q->last_query = now;
 		}
@@ -452,6 +488,8 @@ void mcast_table_igmp(struct mcast_table *t, struct in_addr src,
 		m = g ? find_member(g, src) : NULL;
 		if (m)
 			remove_member(g, m);
+		else if (g)
+			g->ran_out = 0; /* It was still there, and has left now */
 		break;
 	case IGMP_REPORT:
 		if (msg->version < 3) {
@@ -701,25 +739,6 @@ static uint64_t query_gap_ms(const struct mcast_table *t)
 	return a < b ? a : b;
 }
 
-/* Two that both go on asking, in turn. When one takes over from another, that
- * one's last query is from before. */
-static int several_ask(const struct mcast_table *t)
-{
-	const struct mcast_querier *in_charge = mcast_table_querier(t);
-
-	for (unsigned int i = 0; in_charge && i < t->num_queriers; i++) {
-		const struct mcast_querier *q = &t->queriers[i];
-
-		if (q != in_charge && q->addr.s_addr && q->prev_query &&
-		    in_charge->prev_query &&
-		    in_charge->last_query > q->prev_query &&
-		    q->last_query >
-		        in_charge->prev_query + MCAST_DEFAULT_MAX_RESP_MS)
-			return 1;
-	}
-	return 0;
-}
-
 void mcast_table_querier_problems(const struct mcast_table *t, uint64_t now,
                                   struct mcast_querier_problems *p)
 {
@@ -729,7 +748,7 @@ void mcast_table_querier_problems(const struct mcast_table *t, uint64_t now,
 	const struct mcast_group *g = NULL;
 
 	memset(p, 0, sizeof(*p));
-	p->several = several_ask(t);
+	p->several = now < t->several_until;
 	p->lifetime_ms = told_membership_ms(t);
 	if (!last)
 		wait = 1000ULL * MCAST_DEFAULT_INTERVAL_SEC +

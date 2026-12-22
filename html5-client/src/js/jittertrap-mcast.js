@@ -60,8 +60,10 @@
   /* Whether it has subscribers, but none that want what is sent */
   const isFiltered = (g) => g.total_members > 0 && g.total_senders > 0 &&
     g.senders.length === g.total_senders && g.senders.every((s) => s.unwanted);
-  const hasProblem = (g) => !g.total_senders || !g.total_members ||
-    g.overdue > 0 || isFiltered(g);
+  /* It's listed to tell that its subscriptions ran out: others matter more */
+  const isOver = (g) => !g.total_senders && !g.total_members;
+  const hasProblem = (g) => !isOver(g) &&
+    (!g.total_senders || !g.total_members || g.overdue > 0 || isFiltered(g));
 
   /* What is wrong with the subscribers there are */
   const memberProblems = (g) => [...(isFiltered(g) ? [OTHER_SENDERS] : []),
@@ -362,7 +364,7 @@
         join(button, 'strong', 'mcast-addr', [g.addr]).call(write);
         join(button, 'span', 'mcast-rate', [formatBitrate(g.bps)]).call(write);
         join(button, 'span', 'mcast-ends', [senders + ' → ' + members + (problems ? ', ' + problems : '')])
-          .classed('mcast-problem', hasProblem(g)).call(write);
+          .classed('mcast-problem', hasProblem(g) || isOver(g)).call(write);
       });
   };
 

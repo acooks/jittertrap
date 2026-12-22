@@ -98,8 +98,9 @@ struct mcast_querier {
 	uint8_t robustness;    /* 0: not told */
 	uint32_t interval_sec; /* 0: not told */
 	uint32_t max_resp_ms;
-	uint64_t last_query;   /* general ones only, as is prev_query: */
+	uint64_t last_query;   /* general ones only, as are these: */
 	uint64_t prev_query;   /* the time between them. 0: none yet */
+	uint64_t first_query;
 	uint64_t last_seen;    /* any query */
 	uint64_t expires;
 };
