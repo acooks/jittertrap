@@ -2,6 +2,32 @@
 
 Each release's section is its GitHub release notes (scripts/release-notes.sh).
 
+## 0.09.1
+
+Fixes for playing RTP video in the browser, and for the RTP statistics. The packages are for the same systems as [0.09](https://github.com/acooks/jittertrap/releases/tag/v0.09), and still not signed: Alpine and OpenWrt need `apk add --allow-untrusted`.
+
+**Video playback**
+- H.264 streams with SEI messages or several slices per frame, such as those from nvenc and many cameras, play at their full frame rate instead of about 1 fps (#127), and are no longer taken for H.265 when joined midway (#128).
+- Frames with NAL units over 64 KiB are shown whole, instead of mostly green (#129).
+- Several people can watch at the same time: one viewer's errors, or closing the player, no longer affect the others (#126).
+- Packets that arrive out of order are put back in order, instead of corrupting the picture (#130). Where packets are lost, the picture can still be damaged until the next keyframe.
+- Playback starts in about a second where it could take over ten, or fail, when the browser hides its local addresses (#132).
+- The player says "Waiting for keyframe..." while it does (#133).
+
+**Statistics**
+- RTP "Seq Loss" no longer counts packets that are only late or duplicated (#125).
+- The RTP keyframe count includes keyframes that follow their parameter sets, and is updated while the details are open (#134).
+
+**Server**
+- Stopping it no longer hangs while someone is watching a video (#131), or now and then aborts in libnl.
+
+**Building**
+- `make -j` works in a clean checkout (#135).
+
+**Known limits**
+- Firefox can drop packets of streams with very large keyframes (seen at 60 Mbit/s), and stutters.
+- Chrome and Edge play H.265 only where the computer's graphics hardware and driver can decode it. Firefox doesn't play it.
+
 ## 0.09
 
 The first release since 0.08 (2016), and the first with packages: download the one for your system below. See [Installing JitterTrap](https://github.com/acooks/jittertrap#installing-jittertrap).

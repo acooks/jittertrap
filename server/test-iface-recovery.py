@@ -24,52 +24,11 @@ import asyncio
 import json
 import sys
 import time
-import zlib
 from contextlib import asynccontextmanager
 
 import websockets
 
-from jtharness import SanitizerError, ensure_iface, server, sh
-
-WS_COMPRESS_HEADER = 0x01
-
-# Subset of the preset dictionary needed to decode the messages we care about.
-# Mirrors messages/src/jt_ws_compress.c.
-WS_DICTIONARY = (
-    b'192.168.10.0.172.16.fe80:::ffff:'
-    b'ICMPUDPTCPBULKBECS0CS1'
-    b'pcap_readypcap_statuspcap_configpcap_triggersample_period'
-    b'netem_paramsdev_selectiface_list'
-)
-
-
-def decompress(data: bytes) -> str | None:
-    """Decompress server frame if it carries the WS_COMPRESS_HEADER."""
-    if not data:
-        return None
-    if data[:1] == bytes([WS_COMPRESS_HEADER]):
-        d = zlib.decompressobj(zdict=WS_DICTIONARY)
-        try:
-            return (d.decompress(data[1:]) + d.flush()).decode()
-        except Exception:
-            return None
-    try:
-        return data.decode()
-    except Exception:
-        return None
-
-
-def parse(raw) -> dict | None:
-    if isinstance(raw, bytes):
-        s = decompress(raw)
-    else:
-        s = raw
-    if not s:
-        return None
-    try:
-        return json.loads(s)
-    except Exception:
-        return None
+from jtharness import SanitizerError, ensure_iface, parse_frame, server, sh
 
 
 class Client:
@@ -90,7 +49,7 @@ class Client:
                     raw = await asyncio.wait_for(self.ws.recv(), timeout=0.2)
                 except asyncio.TimeoutError:
                     continue
-                msg = parse(raw)
+                msg = parse_frame(raw)
                 if not msg:
                     continue
                 if msg.get("msg") in ("iface_list", "dev_select"):

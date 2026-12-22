@@ -140,11 +140,11 @@ Install (to `/usr/bin`, `/usr/share/jittertrap/html` and, for the bundled libdat
 
 WebRTC video playback is enabled by default. JitterTrap bundles [libdatachannel](https://github.com/paullouisageneau/libdatachannel) 0.23+ which is built automatically on first compile.
 
-**Supported codecs:** H.264 (all browsers), H.265/HEVC (Chrome 136+, Safari)
+**Supported codecs:** H.264 (all browsers), H.265/HEVC (Safari, or Chrome 136+ with hardware decoding)
 
 **Browser requirements:**
 - Chrome, Firefox, Edge, Safari for H.264
-- Chrome 136+, Safari, or Edge for H.265/HEVC
+- Safari, or Chrome 136+ or Edge 136+ on a computer that can decode H.265 in hardware, for H.265/HEVC
 
 To disable WebRTC playback (reduces binary size and build dependencies):
 

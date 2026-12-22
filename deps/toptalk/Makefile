@@ -6,6 +6,7 @@ TEST_WINDOW = test-tcp-window
 TEST_FLOW = test-flow
 TEST_FLOW_KEY = test-flow-key
 TEST_VIDEO = test-video-detect
+TEST_VIDEO_METRICS = test-video-metrics
 TEST_RTSP = test-rtsp-tap
 TEST_PPS = test-pps
 
@@ -84,7 +85,7 @@ LDFLAGS := -lrt -lpthread \
 CFLAGS := -g $(CFLAGS_OPT) -Wall -pedantic -std=c11 $(DEFINES) $(CFLAGS_HARDENED) $(CFLAGS_SANITIZER) $(CFLAGS)
 
 .PHONY: all
-all: $(LIB) $(TEST) $(TEST_RTT) $(TEST_WINDOW) $(TEST_FLOW) $(TEST_FLOW_KEY) $(TEST_VIDEO) $(TEST_RTSP) $(PROG)
+all: $(LIB) $(TEST) $(TEST_RTT) $(TEST_WINDOW) $(TEST_FLOW) $(TEST_FLOW_KEY) $(TEST_VIDEO) $(TEST_VIDEO_METRICS) $(TEST_RTSP) $(PROG)
 
 %.o: %.c %.h Makefile ../make.config make.config
 	$(COMPILE.c) $(DEFINES) $< -o $@
@@ -123,6 +124,10 @@ $(TEST_FLOW_KEY): $(LIB) test_tcp_flow_key.c
 $(TEST_VIDEO): $(LIB) test_video_detect.c
 	@echo Building $(TEST_VIDEO)
 	$(CC) -o $(TEST_VIDEO) test_video_detect.c $(LIB) $(LDLIBS) $(LDFLAGS) $(CFLAGS)
+
+$(TEST_VIDEO_METRICS): $(LIB) test_video_metrics.c timeywimey.c
+	@echo Building $(TEST_VIDEO_METRICS)
+	$(CC) -o $(TEST_VIDEO_METRICS) test_video_metrics.c timeywimey.c $(LIB) $(LDLIBS) $(LDFLAGS) $(CFLAGS)
 
 $(TEST_RTSP): $(LIB) test_rtsp_tap.c
 	@echo Building $(TEST_RTSP)
@@ -185,7 +190,7 @@ bench-test: $(BENCH_REGRESSION)
 	@./$(BENCH_REGRESSION)
 
 .PHONY: test
-test: $(TEST) $(TEST_RTT) $(TEST_WINDOW) $(TEST_FLOW) $(TEST_FLOW_KEY) $(TEST_VIDEO) $(TEST_RTSP) $(TEST_PPS)
+test: $(TEST) $(TEST_RTT) $(TEST_WINDOW) $(TEST_FLOW) $(TEST_FLOW_KEY) $(TEST_VIDEO) $(TEST_VIDEO_METRICS) $(TEST_RTSP) $(TEST_PPS)
 	@echo "Running RTT unit tests (no root required)..."
 	@./$(TEST_RTT) && echo -e "RTT unit tests OK\n"
 	@echo "Running window unit tests (no root required)..."
@@ -196,6 +201,8 @@ test: $(TEST) $(TEST_RTT) $(TEST_WINDOW) $(TEST_FLOW) $(TEST_FLOW_KEY) $(TEST_VI
 	@./$(TEST_FLOW_KEY) && echo -e "Flow key unit tests OK\n"
 	@echo "Running video detection unit tests (no root required)..."
 	@./$(TEST_VIDEO) && echo -e "Video detection unit tests OK\n"
+	@echo "Running video metrics unit tests (no root required)..."
+	@./$(TEST_VIDEO_METRICS) && echo -e "Video metrics unit tests OK\n"
 	@echo "Running RTSP tap unit tests (no root required)..."
 	@./$(TEST_RTSP) && echo -e "RTSP tap unit tests OK\n"
 	@echo "Running PPS unit tests (no root required)..."
@@ -213,6 +220,6 @@ clang-analyze: clean
 
 .PHONY: clean
 clean:
-	rm $(LIB) $(PROG) $(TEST) $(TEST_RTT) $(TEST_WINDOW) $(TEST_FLOW) $(TEST_FLOW_KEY) $(TEST_VIDEO) $(TEST_RTSP) $(TEST_PPS) *.o *.a || true
+	rm $(LIB) $(PROG) $(TEST) $(TEST_RTT) $(TEST_WINDOW) $(TEST_FLOW) $(TEST_FLOW_KEY) $(TEST_VIDEO) $(TEST_VIDEO_METRICS) $(TEST_RTSP) $(TEST_PPS) *.o *.a || true
 	rm $(BENCH_DECODE) $(BENCH_MALLOC) $(BENCH_ROTATION) $(BENCH_SORT) $(BENCH_REGRESSION) || true
 	rm *.gcno *.gcov *.gcda || true

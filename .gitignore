@@ -18,6 +18,8 @@ server/.pkglibdir
 server/test-mq
 server/test-mq-mt
 server/test-ws-origin
+server/test-rtp-frame
+server/test-rtp-reorder
 server/*.o
 server/__pycache__/
 deps/toptalk/*.o
@@ -28,3 +30,4 @@ pathological-porcupines/infra/package-lock.json
 pathological-porcupines/screenshots/
 deps/toptalk/test-pps
 /dist/
+deps/toptalk/test-video-metrics

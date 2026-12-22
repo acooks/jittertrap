@@ -10,7 +10,7 @@
  *
  * For RTP streams:
  * - Jitter: RFC 3550 interarrival jitter calculation
- * - Loss: Sequence number discontinuities
+ * - Loss: packets expected less those received (RFC 3550 A.3)
  *
  * For MPEG-TS streams:
  * - Continuity counter errors per PID

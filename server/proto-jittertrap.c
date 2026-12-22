@@ -2,6 +2,7 @@
 
 #include <unistd.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <assert.h>
 #include <syslog.h>
@@ -247,6 +248,12 @@ static void check_tier_adaptation(struct lws *wsi, unsigned char *p,
 	pss->window_start = now;
 }
 
+/* Whether the client has to read before we can write more */
+static int client_blocked(struct lws *wsi)
+{
+	return lws_partial_buffered(wsi) || lws_send_pipe_choked(wsi);
+}
+
 /* Drain messages from subscribed queues in priority order (5 first, then 4, 3, 2, 1) */
 static int drain_subscribed_queues(struct lws *wsi, unsigned char *p,
                                    struct per_session_data__jittertrap *pss,
@@ -277,13 +284,42 @@ static int drain_subscribed_queues(struct lws *wsi, unsigned char *p,
 			}
 
 			/* Check for backpressure */
-			if (lws_partial_buffered(wsi) || lws_send_pipe_choked(wsi)) {
+			if (client_blocked(wsi)) {
 				return 1;  /* Signal caller to request writeable callback */
 			}
 		} while (!err);
 	}
 
 	return 0;  /* All queues drained */
+}
+
+/* Returns -1 if the client has stopped reading */
+static int queue_reply(struct per_session_data__jittertrap *pss, char *reply)
+{
+	if (pss->num_replies == MAX_PENDING_REPLIES) {
+		free(reply);
+		return -1;
+	}
+	pss->replies[pss->num_replies++] = reply;
+	return 0;
+}
+
+/* Returns 1 if the client can't take any more for now */
+static int send_replies(struct lws *wsi, unsigned char *p,
+                        struct per_session_data__jittertrap *pss)
+{
+	struct cb_data cbd = { wsi, p };
+
+	while (pss->num_replies && !client_blocked(wsi)) {
+		char *reply = pss->replies[0];
+
+		pss->num_replies--;
+		memmove(&pss->replies[0], &pss->replies[1],
+		        pss->num_replies * sizeof(pss->replies[0]));
+		lws_writer_generic(reply, &cbd);
+		free(reply);
+	}
+	return client_blocked(wsi);
 }
 
 int callback_jittertrap(struct lws *wsi, enum lws_callback_reasons reason,
@@ -303,6 +339,9 @@ int callback_jittertrap(struct lws *wsi, enum lws_callback_reasons reason,
 
 	switch (reason) {
 	case LWS_CALLBACK_CLOSED:
+		jt_server_client_closed(pss);
+		while (pss->num_replies)
+			free(pss->replies[--pss->num_replies]);
 		if (pss->consumer_id[0] == 0 && pss->consumer_id[4] == 0) {
 			syslog(LOG_ERR, "no consumer to unsubscribe.\n");
 		} else {
@@ -358,6 +397,11 @@ int callback_jittertrap(struct lws *wsi, enum lws_callback_reasons reason,
 		break;
 
 	case LWS_CALLBACK_SERVER_WRITEABLE:
+		if (send_replies(wsi, p, pss)) {
+			lws_callback_on_writable(wsi);
+			break;
+		}
+
 		/* Check adaptive tier logic */
 		check_tier_adaptation(wsi, p, pss);
 
@@ -391,8 +435,21 @@ int callback_jittertrap(struct lws *wsi, enum lws_callback_reasons reason,
 			/* Check if this is the final fragment */
 			if (lws_is_final_fragment(wsi)) {
 				/* Complete message received, process it */
-				jt_server_msg_receive(pss->rx_buf, pss->rx_len);
+				char *reply;
+
+				jt_server_msg_receive(pss, pss->rx_buf,
+				                      pss->rx_len, &reply);
 				pss->rx_len = 0;
+				if (reply) {
+					/* It would never learn of a viewer
+					 * in a lost reply: closing the
+					 * connection closes them all */
+					if (queue_reply(pss, reply)) {
+						syslog(LOG_WARNING, "client isn't reading, disconnecting it\n");
+						return -1;
+					}
+					lws_callback_on_writable(wsi);
+				}
 			}
 		}
 		break;

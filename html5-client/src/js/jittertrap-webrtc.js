@@ -21,6 +21,7 @@
   let currentFkey = null;
   let currentSsrc = 0;
   let isActive = false;
+  let hasStarted = false;  /* the video has started */
   let pendingIceCandidates = [];  /* Queue candidates until we have viewer_id */
 
   /* ========== CONSTANTS ========== */
@@ -184,7 +185,6 @@
       const video = document.getElementById('webrtc-player');
       if (video && event.streams[0]) {
         video.srcObject = event.streams[0];
-        updateStatus('Playing');
 
         /* Update resolution when metadata is available */
         video.onloadedmetadata = () => {
@@ -197,6 +197,7 @@
           updateStatus('Buffering...');
         };
         video.onplaying = () => {
+          hasStarted = true;
           updateStatus('Playing');
           startStatsPolling();
         };
@@ -239,7 +240,8 @@
       switch (pc.iceConnectionState) {
         case 'connected':
         case 'completed':
-          updateStatus('Connected');
+          /* The server sends nothing until the stream's next keyframe */
+          updateStatus(hasStarted ? 'Playing' : 'Waiting for keyframe...');
           break;
         case 'disconnected':
           updateStatus('Disconnected');
@@ -280,7 +282,9 @@
         type: 'answer',
         sdp: params.sdp
       });
-      updateStatus('Connected');
+      if (peerConnection?.iceConnectionState === 'new') {
+        updateStatus('Connecting...');
+      }
 
       /* Flush any queued ICE candidates now that we have viewer_id */
       if (pendingIceCandidates.length > 0) {
@@ -382,6 +386,8 @@
 
     currentFkey = fkey;
     currentSsrc = flowData.video_ssrc || 0;
+    /* Now, not after an await: the chart reuses flowData for other flows */
+    const rtcCodec = codecMap[flowData.video_codec] || RTC_CODEC.H264;
     isActive = true;
 
     createOverlay();
@@ -399,9 +405,6 @@
       await peerConnection.setLocalDescription(offer);
 
       updateStatus('Sending offer...');
-
-      /* Map codec to RTC enum */
-      const rtcCodec = codecMap[flowData.video_codec] || RTC_CODEC.H264;
 
       /* Send offer to server via main WebSocket */
       const msg = {
@@ -440,6 +443,7 @@
 
     /* Reset all state immediately */
     isActive = false;
+    hasStarted = false;
     viewerId = null;
     currentFkey = null;
     currentSsrc = 0;

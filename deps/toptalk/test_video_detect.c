@@ -287,6 +287,47 @@ static void test_h264_codec_detection(void)
 	}
 }
 
+/* The first packet of a stream joined midway is often an SEI, and the codec
+ * found first is kept */
+static void test_sei_codec_detection(void)
+{
+	static const struct {
+		uint8_t len, nal[12];
+		enum video_codec codec;
+	} cases[] = {
+		/* user data (nvenc, x264), picture timing, recovery point */
+		{ 7, { 0x06, 5, 3, 1, 2, 3, 0x80 }, VIDEO_CODEC_H264 },
+		{ 5, { 0x06, 1, 1, 9, 0x80 }, VIDEO_CODEC_H264 },
+		{ 5, { 0x06, 6, 1, 0xc4, 0x80 }, VIDEO_CODEC_H264 },
+		/* two messages */
+		{ 8, { 0x06, 1, 1, 9, 4, 1, 7, 0x80 }, VIDEO_CODEC_H264 },
+		/* emulation prevention: a size of 4, in 5 bytes */
+		{ 9, { 0x06, 5, 4, 0, 0, 3, 1, 9, 0x80 }, VIDEO_CODEC_H264 },
+		/* H.265 TSA_R slices, temporal ids 1, 3 and 4 */
+		{ 8, { 0x06, 2, 0xd0, 9, 8, 7, 6, 5 }, VIDEO_CODEC_H265 },
+		{ 8, { 0x06, 4, 0xd0, 9, 8, 7, 6, 0x80 }, VIDEO_CODEC_H265 },
+		{ 8, { 0x06, 5, 1, 9, 8, 7, 6, 0x80 }, VIDEO_CODEC_H265 },
+		/* H.265 prefix SEI */
+		{ 7, { 0x4e, 1, 5, 2, 1, 2, 0x80 }, VIDEO_CODEC_H265 },
+	};
+	uint8_t buf[64];
+	struct rtp_info info;
+
+	TEST("H.264 SEI and similar H.265 NAL units");
+
+	for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+		make_rtp_packet(buf, sizeof(buf), 96, 1234, 0x12345678);
+		memcpy(buf + 12, cases[i].nal, cases[i].len);
+		if (!video_detect_rtp(buf, 12 + cases[i].len, &info) ||
+		    info.codec != cases[i].codec) {
+			printf("(case %zu: got codec %d) ", i, info.codec);
+			FAIL("wrong codec detected");
+			return;
+		}
+	}
+	PASS();
+}
+
 static void test_h264_fua_codec_detection(void)
 {
 	uint8_t buf[64];
@@ -1312,6 +1353,7 @@ int main(void)
 
 	/* Codec detection tests */
 	test_h264_codec_detection();
+	test_sei_codec_detection();
 	test_h264_fua_codec_detection();
 	test_h264_stapa_codec_detection();
 	test_h265_codec_detection();

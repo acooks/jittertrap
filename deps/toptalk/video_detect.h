@@ -69,13 +69,29 @@ struct hdr_mpegts {
 
 /* NAL unit types for H.264/H.265 codec detection */
 #define H264_NAL_TYPE_MASK 0x1F
-#define H264_NAL_SPS 7
-#define H264_NAL_PPS 8
-
+#define H264_NAL_SLICE     1   /* Non-IDR slice */
+#define H264_NAL_IDR       5   /* IDR slice (keyframe) */
+#define H264_NAL_SEI       6   /* Supplemental enhancement information */
+#define H264_NAL_SPS       7   /* Sequence Parameter Set */
+#define H264_NAL_PPS       8   /* Picture Parameter Set */
+#define H264_NAL_AUD       9   /* Access unit delimiter */
+#define H264_NAL_STAP_A   24   /* Single-time aggregation packet; below it,
+                                * a packet is a single NAL unit */
+#define H264_NAL_FU_A     28   /* Fragmentation unit */
 #define H265_NAL_TYPE_MASK 0x3F
-#define H265_NAL_VPS 32
-#define H265_NAL_SPS 33
-#define H265_NAL_PPS 34
+#define H265_NAL_IRAP_MIN 16   /* Keyframe slices (BLA, IDR, CRA)... */
+#define H265_NAL_IRAP_MAX 21   /* ...that are in use */
+#define H265_NAL_IS_IRAP(type) \
+	((type) >= H265_NAL_IRAP_MIN && (type) <= H265_NAL_IRAP_MAX)
+#define H265_NAL_VPS      32   /* Video Parameter Set */
+#define H265_NAL_SPS      33
+#define H265_NAL_PPS      34
+#define H265_NAL_AUD      35
+#define H265_NAL_PREFIX_SEI 39
+#define H265_NAL_AP       48   /* Aggregation packet; below it, a packet is a
+                                * single NAL unit */
+#define H265_NAL_FU       49   /* Fragmentation unit */
+
 
 /*
  * Detect if a UDP payload is an RTP stream.
@@ -149,6 +165,12 @@ enum video_codec video_detect_ts_codec(const uint8_t *payload,
  */
 int video_detect_is_keyframe(const uint8_t *rtp_payload, size_t len,
                              enum video_codec codec);
+
+/*
+ * Length of an RTP header, with its CSRCs and extension: where the payload
+ * starts. 0 if the packet ends before that.
+ */
+size_t video_detect_rtp_header_len(const uint8_t *packet, size_t len);
 
 /*
  * Get RTP timestamp from packet header.

@@ -3,7 +3,7 @@
 # so the version info comes from git. One package, without -openrc and -doc
 # subpackages, so a release download is a single file.
 pkgname=jittertrap
-pkgver=0.09
+pkgver=0.09.1
 pkgrel=0
 pkgdesc="Real-time network jitter, throughput and impairment analysis"
 url="https://github.com/acooks/jittertrap"
