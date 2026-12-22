@@ -10,6 +10,7 @@ const file = path.join(__dirname, '../src/js/jittertrap-mcast.js');
 const ctx = vm.createContext({ JT: {}, $: () => ({ ready() {} }), document: {} });
 vm.runInContext(fs.readFileSync(file, 'utf8'), ctx, { filename: file });
 const { formatTime, formatHosts, formatPacketRate, formatSources, formatQueriers,
+        formatNoMembers, formatQuerierProblems, memberProblems,
         createModel, createChooser, layout, thickness } = ctx.JT.mcast.internals;
 
 const message = (time_ms, bytes, senders, since_ms = 500) => ({
@@ -127,6 +128,21 @@ test('thickness is by the factor', () => {
   assert.strictEqual(thickness(null), 2);
   assert.strictEqual(thickness(1), 2);
   assert.ok(Math.abs(thickness(1e9) - thickness(1e8) - 5) < 1e-9);
+});
+
+test('what can make subscriptions run out', () => {
+  const g = group('239.1.1.1', 1, ['1.1.1.1'], 3);
+  assert.strictEqual(memberProblems(g), '');
+  g.overdue = 2;
+  assert.strictEqual(memberProblems(g), "2 didn't answer the querier");
+  assert.strictEqual(formatNoMembers({ ran_out_s: 0 }), 'no subscribers seen');
+  assert.strictEqual(formatNoMembers({ ran_out_s: 120 }), 'last subscription ran out 2 min ago');
+
+  const p = { no_querier: false, several_queriers: false, rare_gap_s: 0, lifetime_s: 260 };
+  assert.strictEqual(formatQuerierProblems(p).length, 0);
+  assert.match(formatQuerierProblems({ ...p, no_querier: true })[0], /^No router/);
+  assert.match(formatQuerierProblems({ ...p, rare_gap_s: 300 })[0], /every 5 min, but .* 4 min 20 s .* run out in between/);
+  assert.match(formatQuerierProblems({ ...p, rare_gap_s: 200 })[0], /one lost message/);
 });
 
 test('text', () => {

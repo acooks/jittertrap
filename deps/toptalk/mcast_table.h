@@ -40,6 +40,9 @@
 #define MCAST_MIN_LIFETIME_MS 10000
 #define MCAST_MAX_LIFETIME_MS 3600000
 
+/* Answers can be this much later than asked for, on their way */
+#define MCAST_ANSWER_GRACE_MS 2000
+
 /* The least time to answer a query about a group */
 #define MCAST_MIN_GROUP_RESP_MS 1000
 
@@ -50,6 +53,8 @@ struct mcast_member {
 	uint8_t num_sources;
 	uint8_t more_sources;  /* There were some there was no room for */
 	struct in_addr sources[MCAST_MAX_SOURCES];
+	uint8_t leaving;       /* Asked if it's still there, as someone left */
+	uint64_t renewed;       /* By its last report, or that of others */
 	uint64_t presumed_from; /* When its own last report runs out */
 	uint64_t expires;       /* Later, if others reported since */
 };
@@ -67,6 +72,8 @@ struct mcast_group {
 	struct mcast_member *members;
 	unsigned int num_members;
 	int members_left_out; /* There was no room for some, which may be there */
+	uint64_t ran_out; /* When the last member's subscription did, without
+	                   * anyone leaving. 0: it didn't, or there are new ones */
 	struct mcast_sender *senders;
 	unsigned int num_senders;
 	uint64_t packets; /* of all senders, forgotten ones too */
@@ -123,6 +130,23 @@ uint64_t mcast_table_membership_ms(const struct mcast_table *t);
 /* Whether the member's own report has run out, but it's still listed because
  * another reported: it may be keeping quiet, or be gone */
 int mcast_member_is_presumed(const struct mcast_member *m, uint64_t now);
+
+/* Whether the member hasn't answered a general query, nor others for it, though
+ * its time to do so is over: its subscription is going to run out */
+int mcast_member_is_overdue(const struct mcast_table *t,
+                            const struct mcast_member *m, uint64_t now);
+
+/* What can make subscriptions run out */
+struct mcast_querier_problems {
+	int none;      /* Long enough to be sure, and there are subscriptions
+	                * that need one */
+	int several;   /* One should keep quiet when it hears the other */
+	int rare;      /* Subscriptions run out between queries, or if a single
+	                * query or answer is lost */
+	uint64_t gap_ms; /* Between queries, if rare */
+};
+void mcast_table_querier_problems(const struct mcast_table *t, uint64_t now,
+                                  struct mcast_querier_problems *p);
 
 /* When it was made: nothing from before is in it */
 uint64_t mcast_table_since(const struct mcast_table *t);

@@ -226,6 +226,7 @@ static void test_mcast_max_size(void)
 
 	m.total_groups = INT_MAX;
 	m.time_ms = m.since_ms = INT64_MAX;
+	m.rare_gap_s = m.lifetime_s = 99999;
 	m.num_queriers = JT_MCAST_MAX_QUERIERS;
 	m.num_groups = JT_MCAST_MAX_GROUPS;
 	m.num_members = JT_MCAST_MAX_MEMBERS;
@@ -237,6 +238,8 @@ static void test_mcast_max_size(void)
 	}
 	for (int i = 0; i < JT_MCAST_MAX_GROUPS; i++) {
 		m.groups[i].total_members = m.groups[i].total_senders = 999;
+		m.groups[i].overdue = 999;
+		m.groups[i].ran_out_s = 99999;
 		m.groups[i].packets = m.groups[i].bytes = INT64_MAX;
 		strcpy(m.groups[i].addr, addr);
 	}

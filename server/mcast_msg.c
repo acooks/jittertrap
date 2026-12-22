@@ -74,12 +74,14 @@ static void fill_querier(struct jt_mcast_querier *out,
 }
 
 static void fill_member(struct jt_mcast_member *out,
+                        const struct mcast_table *t,
                         const struct mcast_member *m, uint64_t now)
 {
 	addr_str(m->addr, out->addr);
 	out->version = m->version;
 	out->exclude = m->exclude;
 	out->presumed = mcast_member_is_presumed(m, now);
+	out->overdue = mcast_member_is_overdue(t, m, now);
 	out->left_s = seconds(now, m->expires);
 	out->num_sources = min(m->num_sources, JT_MCAST_MAX_SOURCES);
 	out->more_sources =
@@ -154,24 +156,40 @@ static void share_places(struct jt_msg_mcast *m,
 	} while (given);
 }
 
-static void fill_group(struct jt_mcast_group *out, const struct mcast_group *g)
+static int num_overdue(const struct mcast_table *t, const struct mcast_group *g,
+                       uint64_t now)
+{
+	int n = 0;
+
+	for (unsigned int i = 0; i < g->num_members; i++)
+		n += mcast_member_is_overdue(t, &g->members[i], now);
+	return n;
+}
+
+static void fill_group(struct jt_mcast_group *out, const struct mcast_table *t,
+                       const struct mcast_group *g, uint64_t now)
 {
 	addr_str(g->addr, out->addr);
 	out->total_members = (int)g->num_members;
 	out->total_senders = (int)g->num_senders;
+	out->overdue = num_overdue(t, g, now);
+	if (g->ran_out)
+		out->ran_out_s = 1 + seconds(g->ran_out, now); /* not 0 */
 	out->packets = (int64_t)g->packets;
 	out->bytes = (int64_t)g->bytes;
 }
 
 /* Those of its members and senders there is a place for */
 static void fill_group_lists(struct jt_msg_mcast *m,
+                             const struct mcast_table *t,
                              const struct jt_mcast_group *out,
                              const struct mcast_group *g, uint64_t now)
 {
 	const struct mcast_sender *senders[MCAST_MAX_SENDERS];
 
 	for (int i = 0; i < out->num_members; i++)
-		fill_member(&m->members[m->num_members++], &g->members[i], now);
+		fill_member(&m->members[m->num_members++], t,
+		            &g->members[i], now);
 	for (unsigned int i = 0; i < g->num_senders; i++)
 		senders[i] = &g->senders[i];
 	qsort(senders, g->num_senders, sizeof(senders[0]), senders_by_weight);
@@ -186,8 +204,11 @@ static void fill_group_lists(struct jt_msg_mcast *m,
 	}
 }
 
-static int has_problem(const struct mcast_group *g)
+static int has_problem(const struct mcast_table *t, const struct mcast_group *g,
+                       uint64_t now)
 {
+	if (num_overdue(t, g, now))
+		return 1;
 	for (unsigned int i = 0; i < g->num_senders; i++) {
 		if (is_wanted(g, g->senders[i].addr))
 			return 0;
@@ -198,21 +219,23 @@ static int has_problem(const struct mcast_group *g)
 /* Which of the n groups are in the message, in order of address, if not all
  * fit: those with most traffic, but at least half are for those with a
  * problem, if there are so many. Returns how many. */
-static int choose_groups(const struct mcast_group **groups, int n)
+static int choose_groups(const struct mcast_table *t,
+                         const struct mcast_group **groups, int n,
+                         uint64_t now)
 {
 	int problems = 0;
 	int others;
 	int chosen = 0;
 
 	for (int i = 0; i < n; i++)
-		problems += has_problem(groups[i]);
+		problems += has_problem(t, groups[i], now);
 	others = min(n - problems, JT_MCAST_MAX_GROUPS -
 	                               min(problems, JT_MCAST_MAX_GROUPS / 2));
 	problems = min(problems, JT_MCAST_MAX_GROUPS - others);
 
 	qsort(groups, (size_t)n, sizeof(groups[0]), by_weight);
 	for (int i = 0; i < n; i++) {
-		int *left = has_problem(groups[i]) ? &problems : &others;
+		int *left = has_problem(t, groups[i], now) ? &problems : &others;
 
 		if (*left) {
 			(*left)--;
@@ -229,6 +252,7 @@ void mcast_msg_fill(struct jt_msg_mcast *m, const struct mcast_table *t,
 	const struct mcast_group *groups[MCAST_MAX_GROUPS];
 	const struct mcast_querier *in_charge = mcast_table_querier(t);
 	const struct mcast_querier *queriers;
+	struct mcast_querier_problems problems;
 	const struct mcast_group *g = NULL;
 	unsigned int n;
 
@@ -237,6 +261,12 @@ void mcast_msg_fill(struct jt_msg_mcast *m, const struct mcast_table *t,
 	m->time_ms = (int64_t)now;
 	m->since_ms = (int64_t)mcast_table_since(t);
 	m->incomplete = mcast_table_is_incomplete(t, now);
+
+	mcast_table_querier_problems(t, now, &problems);
+	m->no_querier = problems.none;
+	m->several_queriers = problems.several;
+	m->rare_gap_s = (int)(problems.gap_ms / 1000);
+	m->lifetime_s = (int)(mcast_table_membership_ms(t) / 1000);
 
 	queriers = mcast_table_queriers(t, &n);
 	m->num_queriers = min((int)n, JT_MCAST_MAX_QUERIERS);
@@ -247,10 +277,10 @@ void mcast_msg_fill(struct jt_msg_mcast *m, const struct mcast_table *t,
 
 	while ((g = mcast_table_next(t, g)))
 		groups[m->total_groups++] = g;
-	m->num_groups = choose_groups(groups, m->total_groups);
+	m->num_groups = choose_groups(t, groups, m->total_groups, now);
 	for (int i = 0; i < m->num_groups; i++)
-		fill_group(&m->groups[i], groups[i]);
+		fill_group(&m->groups[i], t, groups[i], now);
 	share_places(m, groups);
 	for (int i = 0; i < m->num_groups; i++)
-		fill_group_lists(m, &m->groups[i], groups[i], now);
+		fill_group_lists(m, t, &m->groups[i], groups[i], now);
 }

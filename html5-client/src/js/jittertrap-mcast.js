@@ -39,10 +39,33 @@
   const NO_MEMBERS = 'no subscribers seen';
   const OTHER_SENDERS = 'want other senders'; /* an IGMPv3 feature */
 
+  const OVERDUE = "didn't answer";
+  const formatOverdue = (n) => n + " didn't answer the querier";
+
+  /* Without subscribers: whether they left, or their subscriptions ran out */
+  const formatNoMembers = (g) => g.ran_out_s
+    ? 'last subscription ran out ' + formatTime(g.ran_out_s) + ' ago' : NO_MEMBERS;
+
+  /* What can make subscriptions run out, for all groups */
+  const formatQuerierProblems = (p) => [
+    ...(p.no_querier ? ['No router or switch asks who is subscribed. Where switches snoop IGMP, ' +
+      'subscriptions run out after a few minutes, and streams stop.'] : []),
+    ...(p.several_queriers ? ['Several queriers go on asking. Only one should: ' +
+      'they may not hear each other.'] : []),
+    ...(p.rare_gap_s ? ['The querier asks only every ' + formatTime(p.rare_gap_s) +
+      ', but subscriptions last ' + formatTime(p.lifetime_s) + ' without an answer: ' +
+      (p.rare_gap_s >= p.lifetime_s ? 'they run out in between.' : 'one lost message can end them.')] : []),
+  ];
+
   /* Whether it has subscribers, but none that want what is sent */
   const isFiltered = (g) => g.total_members > 0 && g.total_senders > 0 &&
     g.senders.length === g.total_senders && g.senders.every((s) => s.unwanted);
-  const hasProblem = (g) => !g.total_senders || !g.total_members || isFiltered(g);
+  const hasProblem = (g) => !g.total_senders || !g.total_members ||
+    g.overdue > 0 || isFiltered(g);
+
+  /* What is wrong with the subscribers there are */
+  const memberProblems = (g) => [...(isFiltered(g) ? [OTHER_SENDERS] : []),
+    ...(g.overdue ? [formatOverdue(g.overdue)] : [])].join(', ');
 
   /* What a subscriber wants to receive */
   const formatSources = (m) => {
@@ -208,7 +231,7 @@
 
   /* For the tests */
   my.mcast.internals = { formatTime, formatHosts, formatPacketRate, formatSources,
-    formatQueriers, createModel, createChooser, layout, thickness };
+    formatQueriers, formatNoMembers, formatQuerierProblems, memberProblems, createModel, createChooser, layout, thickness };
 
   let selected = null; /* a group's address */
   let showAll = false;
@@ -278,13 +301,13 @@
       .attr('aria-label', (r) => `Group ${r.g.addr}: ${r.g.total_senders} senders, ` +
                                  `${r.g.total_members} subscribers`);
     row.select('.mcast-hit').attr('x', x.group - 4).attr('y', (r) => r.y - 20)
-      .attr('width', width - x.group + 4).attr('height', (r) => r.h + 24);
+      .attr('width', width - x.group + 4).attr('height', (r) => r.h + 30);
 
     row.each(function (r) {
       const g = d3.select(this);
       const mid = r.y + r.h / 2;
       const members = r.g.total_members;
-      const filtered = isFiltered(r.g);
+      const problems = memberProblems(r.g);
 
       join(g, 'path', 'mcast-in', r.streams, (s) => s.key)
         .classed('mcast-in-unwanted', (s) => s.unwanted)
@@ -302,10 +325,10 @@
       join(label, 'tspan', 'mcast-rate', [formatBitrate(r.g.bps)]).attr('dx', 8).call(write);
       join(g, 'text', 'mcast-hosts', members ? [formatHosts(r.g.members, members)] : [])
         .attr('x', x.subscriber + NODE + 10).attr('y', mid + 4).call(write);
-      join(g, 'text', 'mcast-filtered', filtered ? [OTHER_SENDERS] : []).classed('mcast-problem', true)
+      join(g, 'text', 'mcast-member-problems', problems ? [problems] : []).classed('mcast-problem', true)
         .attr('x', x.subscriber + NODE + 10).attr('y', mid + 19).call(write);
       join(g, 'text', 'mcast-missing-end', [
-        ...(r.streams.length ? [] : [NO_SENDER]), ...(members ? [] : [NO_MEMBERS]),
+        ...(r.streams.length ? [] : [NO_SENDER]), ...(members ? [] : [formatNoMembers(r.g)]),
       ], (t) => t).classed('mcast-problem', true).attr('y', mid + 4)
         .attr('x', (t) => t === NO_SENDER ? x.group - 10 : x.group + NODE + 10)
         .attr('text-anchor', (t) => t === NO_SENDER ? 'end' : 'start').call(write);
@@ -334,10 +357,11 @@
       .each(function (g) {
         const button = d3.select(this);
         const senders = g.total_senders ? formatHosts(g.senders, g.total_senders) : NO_SENDER;
-        const members = g.total_members ? formatHosts(g.members, g.total_members) : NO_MEMBERS;
+        const members = g.total_members ? formatHosts(g.members, g.total_members) : formatNoMembers(g);
+        const problems = memberProblems(g);
         join(button, 'strong', 'mcast-addr', [g.addr]).call(write);
         join(button, 'span', 'mcast-rate', [formatBitrate(g.bps)]).call(write);
-        join(button, 'span', 'mcast-ends', [senders + ' → ' + members + (isFiltered(g) ? ', ' + OTHER_SENDERS : '')])
+        join(button, 'span', 'mcast-ends', [senders + ' → ' + members + (problems ? ', ' + problems : '')])
           .classed('mcast-problem', hasProblem(g)).call(write);
       });
   };
@@ -356,6 +380,8 @@
     addRow(join(table, 'tfoot', 'mcast-part', total > rows.length ? [rows] : []), [total - rows.length])
       .call((tr) => join(tr, 'td', 'mcast-cell', (n) => ['and ' + n + ' more'])
         .attr('colspan', headings.length).call(write));
+    const isOverdue = (t) => t.endsWith(OVERDUE);
+    table.selectAll('td').classed('mcast-problem', isOverdue);
     join(parent, 'p', name + '-none', total ? [] : [none]).classed('mcast-problem', true).call(write);
   };
 
@@ -365,7 +391,8 @@
 
     const members = g.members.map((m) => [m.addr,
       /* Normal in IGMPv1 and v2: one host answers for all */
-      formatTime(m.left_s) + (m.presumed ? ', others answered for it' : ''),
+      formatTime(m.left_s) + (m.overdue ? ', ' + OVERDUE
+        : m.presumed ? ', others answered for it' : ''),
       'v' + m.version, formatSources(m),
       shown.groups.filter((other) => other !== g && other.members.some((o) => o.addr === m.addr))
         .map((other) => other.addr).join(', ')]);
@@ -381,7 +408,7 @@
     drawTable(tables, 'mcast-senders', ['Sender', 'Bitrate', 'Packets', 'Last packet', 'Wanted'],
               senders, g.total_senders, NO_SENDER);
     drawTable(tables, 'mcast-members', ['Subscriber', 'Expires in', 'IGMP', 'Wants',
-              isPartial ? 'Also in (at least)' : 'Also in'], members, g.total_members, NO_MEMBERS);
+              isPartial ? 'Also in (at least)' : 'Also in'], members, g.total_members, formatNoMembers(g));
   };
 
   function render() {
@@ -406,6 +433,8 @@
       selected = null; /* it's gone */
     }
     $('#mcast-querier').text(formatQueriers(p.queriers));
+    join(d3.select('#mcast-querier-problems'), 'p', 'mcast-querier-problem', formatQuerierProblems(p))
+      .classed('mcast-problem mb-1', true).call(write);
     $('#mcast-none').toggle(p.groups.length === 0);
     $('#mcast-incomplete').toggle(p.incomplete);
 

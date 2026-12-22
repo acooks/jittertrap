@@ -53,6 +53,18 @@ static void test_one(void)
 	assert(m.senders[0].bytes == 100 && m.senders[0].idle_s == 60);
 	assert(m.groups[1].num_members == 1 && m.members[0].left_s == 200);
 	assert(m.members[0].exclude && !m.members[0].presumed);
+	assert(!m.members[0].overdue && !m.groups[1].overdue);
+	assert(!m.no_querier && !m.several_queriers && !m.rare_gap_s);
+	assert(m.lifetime_s == 260);
+
+	/* It didn't answer the query at 61 s, and then its subscription ends */
+	mcast_msg_fill(&m, t, 80000);
+	assert(m.members[0].overdue && m.groups[1].overdue == 1);
+	mcast_table_data(t, ip(0x0A000003), ip(0xEF010102), 100, 260000);
+	mcast_table_expire(t, 270000);
+	mcast_msg_fill(&m, t, 280000);
+	assert(m.num_groups == 1 && m.groups[0].total_members == 0);
+	assert(m.groups[0].ran_out_s == 11);
 	mcast_table_free(t);
 }
 

@@ -355,13 +355,135 @@ static void test_limits(void)
 	assert(mcast_table_num_groups(t) == 0 && !mcast_table_next(t, NULL));
 }
 
+static void ask_v2(const char *src, uint64_t now)
+{
+	ask(src, 2, "0.0.0.0", 10000, 0, 0, now);
+}
+
+/* A host that doesn't answer a query in time */
+static void test_overdue(void)
+{
+	ask_v2(A, 1 * SEC);
+	old(B, IGMP_REPORT, 2, G, 5 * SEC);
+	assert(!mcast_member_is_overdue(t, member(G, B), 120 * SEC));
+	ask_v2(A, 126 * SEC);
+	assert(!mcast_member_is_overdue(t, member(G, B), 137 * SEC));
+	assert(mcast_member_is_overdue(t, member(G, B), 139 * SEC));
+	/* Another answers, late, for both */
+	old("10.0.0.3", IGMP_REPORT, 2, G, 140 * SEC);
+	assert(!mcast_member_is_overdue(t, member(G, B), 141 * SEC));
+	/* While there is time to answer this one, the last one counts */
+	ask_v2(A, 251 * SEC);
+	assert(!mcast_member_is_overdue(t, member(G, B), 255 * SEC));
+	assert(mcast_member_is_overdue(t, member(G, B), 270 * SEC));
+	ask_v2(A, 376 * SEC);
+	assert(mcast_member_is_overdue(t, member(G, B), 377 * SEC));
+}
+
+static uint64_t ran_out(void)
+{
+	return mcast_table_find(t, ip(G))->ran_out;
+}
+
+/* Subscriptions that end by themselves, unlike after leaving */
+static void test_ran_out(void)
+{
+	ask_v2(A, 1 * SEC);
+	old(B, IGMP_REPORT, 2, G, 5 * SEC);
+	mcast_table_data(t, ip(A), ip(G), 100, 264 * SEC);
+	mcast_table_expire(t, 264 * SEC);
+	assert(member(G, B) && !ran_out());
+	mcast_table_expire(t, 265 * SEC);
+	assert(!member(G, B) && ran_out() == 265 * SEC);
+	old(B, IGMP_REPORT, 2, G, 270 * SEC);
+	assert(!ran_out());
+
+	/* Someone left, and nobody says to be still there */
+	ask(A, 2, G, 1000, 0, 0, 280 * SEC);
+	mcast_table_data(t, ip(A), ip(G), 100, 281 * SEC);
+	mcast_table_expire(t, 290 * SEC);
+	assert(!member(G, B) && !ran_out());
+}
+
+static struct mcast_querier_problems problems(uint64_t now)
+{
+	struct mcast_querier_problems p;
+
+	mcast_table_expire(t, now);
+	mcast_table_querier_problems(t, now, &p);
+	return p;
+}
+
+static void test_no_querier(void)
+{
+	/* Always passed on by switches */
+	old(B, IGMP_REPORT, 2, "224.0.0.251", 1 * SEC);
+	assert(!problems(140 * SEC).none);
+	old(B, IGMP_REPORT, 2, G, 100 * SEC);
+	assert(!problems(135 * SEC).none);
+	assert(problems(136 * SEC).none);
+	ask_v2(A, 137 * SEC);
+	assert(!problems(138 * SEC).none);
+}
+
+static void test_rare_queries(void)
+{
+	old(B, IGMP_REPORT, 2, G, 1 * SEC);
+	for (int i = 0; i < 3; i++) {
+		ask_v2(A, (1 + 300 * i) * SEC);
+		ask_v2(A, (1 + 300 * i) * SEC + 5); /* seen twice */
+		old(B, IGMP_REPORT, 2, G, (2 + 300 * i) * SEC);
+		assert(problems((3 + 300 * i) * SEC).rare == (i == 2));
+	}
+	assert(problems(610 * SEC).gap_ms == 300 * SEC);
+	/* It seems gone, but it's known to be slow. Until it is gone. */
+	old(B, IGMP_REPORT, 2, G, 870 * SEC);
+	assert(problems(870 * SEC).rare && !problems(870 * SEC).none);
+	old(B, IGMP_REPORT, 2, G, 1210 * SEC);
+	assert(!problems(1210 * SEC).rare && problems(1210 * SEC).none);
+}
+
+static void test_usual_queries(void)
+{
+	/* One is lost */
+	static const int v2[] = { 1, 126, 376, 501 };
+	/* Rare, but the querier says so */
+	static const int slow[] = { 1000, 1600, 2200 };
+
+	for (int i = 0; i < 4; i++) {
+		ask_v2(A, v2[i] * SEC);
+		assert(!problems((v2[i] + 1) * SEC).rare);
+	}
+	for (int i = 0; i < 3; i++) {
+		ask(A, 3, "0.0.0.0", 10000, 2, 600, slow[i] * SEC);
+		assert(!problems((slow[i] + 1) * SEC).rare);
+	}
+}
+
+static void test_several_queriers(void)
+{
+	/* One takes over from the other */
+	ask_v2(B, 1 * SEC);
+	ask_v2(B, 126 * SEC);
+	ask_v2(A, 130 * SEC);
+	ask_v2(A, 255 * SEC);
+	assert(!problems(256 * SEC).several);
+	/* The other goes on */
+	ask_v2(B, 251 * SEC);
+	ask_v2(B, 376 * SEC);
+	assert(problems(377 * SEC).several);
+}
+
 int main(void)
 {
 	void (*tests[])(void) = { test_v2, test_v3, test_queriers,
 	                          test_quiet_hosts, test_odd_queries,
 	                          test_many_sources, test_forged_queries,
 	                          test_presumed_by_own_timers, test_senders,
-	                          test_left_out, test_limits };
+	                          test_left_out, test_limits, test_overdue,
+	                          test_ran_out, test_no_querier,
+	                          test_rare_queries, test_usual_queries,
+	                          test_several_queriers };
 
 	for (unsigned int i = 0; i < sizeof(tests) / sizeof(tests[0]); i++) {
 		t = mcast_table_new(0);

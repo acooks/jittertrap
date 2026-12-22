@@ -12,7 +12,7 @@ const char *jt_mcast_test_msg_get(void);
 
 /* With all of these full, the message still fits in MAX_JSON_MSG_LEN */
 #define JT_MCAST_MAX_QUERIERS 8
-#define JT_MCAST_MAX_GROUPS 160
+#define JT_MCAST_MAX_GROUPS 130
 #define JT_MCAST_MAX_MEMBERS 120 /* of all groups together, as is this: */
 #define JT_MCAST_MAX_SENDERS 120
 #define JT_MCAST_MAX_SOURCES 4   /* per member */
@@ -30,6 +30,7 @@ struct jt_mcast_member {
 	int version;
 	int exclude;       /* Wants all sources but these; else only these */
 	int presumed;      /* Hasn't reported itself lately, but another did */
+	int overdue;       /* Hasn't answered the querier, nor others for it */
 	int left_s;
 	int more_sources;
 	int num_sources;
@@ -48,6 +49,9 @@ struct jt_mcast_group {
 	char addr[INET_ADDRSTRLEN];
 	int total_members; /* Those that didn't fit in the message included */
 	int total_senders;
+	int overdue;       /* How many of all members are */
+	int ran_out_s;     /* Since the last subscription ran out, without
+	                    * anyone leaving; 0: it didn't */
 	int64_t packets;   /* Of all senders */
 	int64_t bytes;
 	int num_members;   /* In the message: its part of members below, which */
@@ -60,6 +64,11 @@ struct jt_msg_mcast {
 	int64_t since_ms;  /* ...and when the capture began: counts are from there */
 	int total_groups;
 	int incomplete;    /* There may be more, that the server has no room for */
+	/* What can make subscriptions run out: */
+	int no_querier;
+	int several_queriers;
+	int rare_gap_s;    /* Time between queries, if too long; else 0 */
+	int lifetime_s;    /* How long subscriptions last without an answer */
 	int num_queriers;
 	int num_groups;
 	int num_members;

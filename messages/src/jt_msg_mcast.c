@@ -10,18 +10,19 @@
 static const char *jt_mcast_test_msg =
     "{\"msg\":\"mcast\",\"p\":{\"capturing\":true,"
     "\"time_ms\":86400000,\"since_ms\":80000000,\"total_groups\":3,"
-    "\"incomplete\":true,\"queriers\":[{\"addr\":\"10.0.0.1\",\"version\":3,"
+    "\"incomplete\":true,\"no_querier\":false,\"several_queriers\":true,"
+    "\"rare_gap_s\":300,\"lifetime_s\":260,\"queriers\":[{\"addr\":\"10.0.0.1\",\"version\":3,"
     "\"in_charge\":true,\"interval_s\":125,\"seen_gap_s\":124}],"
     "\"groups\":["
     "{\"addr\":\"232.1.1.1\",\"total_members\":1,\"total_senders\":0,"
-    "\"packets\":0,\"bytes\":0,"
+    "\"overdue\":0,\"ran_out_s\":0,\"packets\":0,\"bytes\":0,"
     "\"members\":[{\"addr\":\"10.0.0.2\",\"version\":3,\"exclude\":false,"
-    "\"presumed\":false,\"left_s\":250,\"more_sources\":true,"
+    "\"presumed\":false,\"overdue\":false,\"left_s\":250,\"more_sources\":true,"
     "\"sources\":[\"10.1.1.1\",\"10.1.1.2\"]}],\"senders\":[]},"
     "{\"addr\":\"239.1.1.1\",\"total_members\":9,\"total_senders\":1,"
-    "\"packets\":5100000000,\"bytes\":6600000000000,"
+    "\"overdue\":1,\"ran_out_s\":0,\"packets\":5100000000,\"bytes\":6600000000000,"
     "\"members\":[{\"addr\":\"10.0.0.3\",\"version\":2,\"exclude\":true,"
-    "\"presumed\":true,\"left_s\":20,\"more_sources\":false,"
+    "\"presumed\":true,\"overdue\":true,\"left_s\":20,\"more_sources\":false,"
     "\"sources\":[]}],\"senders\":[{\"addr\":\"10.0.0.4\","
     "\"packets\":5000000000,\"bytes\":6500000000000,\"idle_s\":0,"
     "\"unwanted\":false}]}]}}";
@@ -107,6 +108,7 @@ static int unpack_member(json_t *j, struct jt_mcast_member *m)
 	    get_int(j, "version", &m->version) ||
 	    get_bool(j, "exclude", &m->exclude) ||
 	    get_bool(j, "presumed", &m->presumed) ||
+	    get_bool(j, "overdue", &m->overdue) ||
 	    get_int(j, "left_s", &m->left_s) ||
 	    get_bool(j, "more_sources", &m->more_sources) ||
 	    !json_is_array(sources))
@@ -144,6 +146,8 @@ static int unpack_group(json_t *j, struct jt_msg_mcast *m)
 	if (get_addr(json_object_get(j, "addr"), g->addr) ||
 	    get_int(j, "total_members", &g->total_members) ||
 	    get_int(j, "total_senders", &g->total_senders) ||
+	    get_int(j, "overdue", &g->overdue) ||
+	    get_int(j, "ran_out_s", &g->ran_out_s) ||
 	    get_int64(j, "packets", &g->packets) ||
 	    get_int64(j, "bytes", &g->bytes) ||
 	    !json_is_array(members) || !json_is_array(senders))
@@ -185,6 +189,10 @@ int jt_mcast_unpacker(json_t *root, void **data)
 	    get_int64(p, "since_ms", &m->since_ms) ||
 	    get_int(p, "total_groups", &m->total_groups) ||
 	    get_bool(p, "incomplete", &m->incomplete) ||
+	    get_bool(p, "no_querier", &m->no_querier) ||
+	    get_bool(p, "several_queriers", &m->several_queriers) ||
+	    get_int(p, "rare_gap_s", &m->rare_gap_s) ||
+	    get_int(p, "lifetime_s", &m->lifetime_s) ||
 	    !json_is_array(queriers) || !json_is_array(groups))
 		goto unpack_fail;
 	json_array_foreach(queriers, i, v) {
@@ -214,9 +222,10 @@ static json_t *pack_member(const struct jt_mcast_member *m)
 
 	for (int i = 0; i < m->num_sources; i++)
 		json_array_append_new(sources, json_string(m->sources[i]));
-	return json_pack("{s:s, s:i, s:b, s:b, s:i, s:b, s:o}",
+	return json_pack("{s:s, s:i, s:b, s:b, s:b, s:i, s:b, s:o}",
 	                 "addr", m->addr, "version", m->version,
 	                 "exclude", m->exclude, "presumed", m->presumed,
+	                 "overdue", m->overdue,
 	                 "left_s", m->left_s, "more_sources", m->more_sources,
 	                 "sources", sources);
 }
@@ -238,10 +247,11 @@ static json_t *pack_group(const struct jt_mcast_group *g,
 		                  "bytes", (json_int_t)senders[i].bytes,
 		                  "idle_s", senders[i].idle_s,
 		                  "unwanted", senders[i].unwanted));
-	return json_pack("{s:s, s:i, s:i, s:I, s:I, s:o, s:o}",
+	return json_pack("{s:s, s:i, s:i, s:i, s:i, s:I, s:I, s:o, s:o}",
 	                 "addr", g->addr,
 	                 "total_members", g->total_members,
 	                 "total_senders", g->total_senders,
+	                 "overdue", g->overdue, "ran_out_s", g->ran_out_s,
 	                 "packets", (json_int_t)g->packets,
 	                 "bytes", (json_int_t)g->bytes,
 	                 "members", jm, "senders", js);
@@ -273,13 +283,18 @@ int jt_mcast_packer(void *data, char **out)
 		members += g->num_members;
 		senders += g->num_senders;
 	}
-	msg = json_pack("{s:s, s:{s:b, s:I, s:I, s:i, s:b, s:o, s:o}}",
+	msg = json_pack("{s:s, s:{s:b, s:I, s:I, s:i, s:b, s:b, s:b, s:i, s:i,"
+	                " s:o, s:o}}",
 	                "msg", jt_messages[JT_MSG_MCAST_V1].key, "p",
 	                "capturing", m->capturing,
 	                "time_ms", (json_int_t)m->time_ms,
 	                "since_ms", (json_int_t)m->since_ms,
 	                "total_groups", m->total_groups,
 	                "incomplete", m->incomplete,
+	                "no_querier", m->no_querier,
+	                "several_queriers", m->several_queriers,
+	                "rare_gap_s", m->rare_gap_s,
+	                "lifetime_s", m->lifetime_s,
 	                "queriers", queriers, "groups", groups);
 	*out = msg ? json_dumps(msg, JSON_COMPACT) : NULL;
 	json_decref(msg);

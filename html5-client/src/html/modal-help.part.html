@@ -69,6 +69,7 @@
                               <li><strong>Querier</strong> &mdash; the router or switch that regularly asks who is subscribed (IGMP). Without one, switches forget subscriptions, and streams stop.</li>
                               <li><strong>Wants</strong> &mdash; with IGMPv3, a host can subscribe to particular senders only.</li>
                               <li><strong>Expires in</strong> &mdash; when the subscription ends unless the host is heard from again. It is renewed each time the host answers the querier.</li>
+                              <li><strong>Didn't answer</strong> &mdash; the querier asked, and the host's time to answer is over. It may be off or cut off, or its answers may get lost. Its subscription runs out unless it answers in time.</li>
                               <li><strong>Others answered for it</strong> &mdash; normal with IGMPv1 and v2: a host keeps quiet when another answers. It may still be subscribed, or have left.</li>
                             </ul>
                             <br>
