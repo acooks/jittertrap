@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Write seed inputs for fuzz-packet into the directory given: one file per
 kind of traffic toptalk decodes, each a link-type byte (0 Ethernet, 1 Linux
-cooked) then packets, each a 2-byte big-endian length and its bytes."""
+cooked) then packets, each a 2-byte big-endian length and its bytes.
+With --igmp, those for fuzz-igmp: one IGMP message each."""
 import os
 import struct
 import sys
@@ -62,6 +63,28 @@ SDP = (b"RTSP/1.0 200 OK\r\nCSeq: 2\r\nContent-Type: application/sdp\r\n"
        b"a=control:trackID=1\r\n")
 
 
+def igmp(msg_type, code, rest):
+    m = struct.pack("!BBH", msg_type, code, 0) + rest
+    return m[:2] + struct.pack("!H", csum(m)) + m[4:]
+
+
+GROUP = b"\xef\x01\x02\x03"
+SSM_GROUP = b"\xe8\x01\x02\x03"
+IGMP = {
+    "v1-query": igmp(0x11, 0, b"\0" * 4),
+    "v2-query": igmp(0x11, 100, b"\0" * 4),
+    "v2-group-query": igmp(0x11, 10, GROUP),
+    "v3-query": igmp(0x11, 100, b"\0" * 4 + b"\x02\x7d\0\0"),
+    "v3-source-query": igmp(0x11, 0x8f, SSM_GROUP + b"\x0a\x9f\0\x01\x0a\0\0\x01"),
+    "v1-report": igmp(0x12, 0, GROUP),
+    "v2-report": igmp(0x16, 0, GROUP),
+    "v2-leave": igmp(0x17, 0, GROUP),
+    "v3-report": igmp(0x22, 0, b"\0\0\0\x03" + b"\x04\0\0\0" + GROUP
+                      + b"\x05\x01\0\x01" + SSM_GROUP + b"\x0a\0\0\x01" + b"aux!"
+                      + b"\x03\0\0\0" + GROUP),
+}
+
+
 def seeds():
     yield "tcp4-handshake", 0, [
         eth(0x0800, ip4(6, tcp(40000, 80, 0x02, opts=SYN_OPTS))),
@@ -97,11 +120,18 @@ def seeds():
         eth(0x0800, ip4(6, tcp(554, 40001, 0x18, SDP, seq=7000),
                         src=b"\x0a\0\0\x02", dst=b"\x0a\0\0\x01")),
     ]
+    yield "igmp", 0, [eth(0x0800, ip4(2, m, dst=GROUP, opts=b"\x94\x04\0\0"))
+                      for m in IGMP.values()]
 
 
 def main():
-    out = sys.argv[1]
+    out = sys.argv[-1]
     os.makedirs(out, exist_ok=True)
+    if "--igmp" in sys.argv[1:-1]:
+        for name, data in IGMP.items():
+            with open(os.path.join(out, name), "wb") as f:
+                f.write(data)
+        return
     for name, link, pkts in seeds():
         data = bytes([link]) + b"".join(struct.pack("!H", len(p)) + p for p in pkts)
         with open(os.path.join(out, name), "wb") as f:

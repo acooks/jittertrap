@@ -33,6 +33,7 @@ pathological-porcupines/infra/package-lock.json
 pathological-porcupines/screenshots/
 deps/toptalk/test-pps
 deps/toptalk/test-flow
+deps/toptalk/test-igmp
 deps/toptalk/test-flow-key
 deps/toptalk/test-rtsp-tap
 deps/toptalk/test-video-detect

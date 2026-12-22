@@ -1,4 +1,5 @@
 /fuzz-packet
+/fuzz-igmp
 /fuzz-message
 /message-seeds
 /corpus/
