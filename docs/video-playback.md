@@ -47,9 +47,13 @@ The overlay displays:
 
 When you start playback on an already-running stream, JitterTrap waits for the next keyframe (IDR/IRAP) before beginning playback. This ensures the decoder receives a clean starting point. For streams with long GOP intervals (e.g., 10 seconds), there may be a delay before video appears.
 
+### Reordered and Lost Packets
+
+Packets that arrive out of order are put back in order, waiting up to 50 ms for a missing one. A frame that lost a packet is not shown. The frames after it build on it, so the picture can still show damage until the next keyframe: that is what the stream's receiver has to deal with too.
+
 ### Parameter Set Handling
 
-For H.264, JitterTrap stores SPS (Sequence Parameter Set) and PPS (Picture Parameter Set) NAL units and bundles them with the first IDR frame sent to the browser.
+For H.264, JitterTrap stores SPS (Sequence Parameter Set) and PPS (Picture Parameter Set) NAL units and bundles them with every IDR frame sent to the browser.
 
 For H.265, JitterTrap stores VPS (Video Parameter Set), SPS, and PPS NAL units and bundles them with every IRAP frame. This ensures the decoder always has the necessary parameters.
 
@@ -83,7 +87,7 @@ make LIBDATACHANNEL_DIR=/usr
 ## Troubleshooting
 
 ### "Waiting for keyframe" stays forever
-The source stream may not be sending keyframes, or the keyframe interval is very long. Try waiting longer or check that the source is actively streaming.
+The source stream may not be sending keyframes, or the keyframe interval is very long. Try waiting longer or check that the source is actively streaming. If the stream loses packets, its keyframes may arrive damaged: playback then starts with the second one, and shows the damage.
 
 ### "Codec not supported" error
 Your browser doesn't support the stream's codec via WebRTC. For H.265, use Chrome 136+ or Safari.

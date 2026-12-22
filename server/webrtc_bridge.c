@@ -19,9 +19,14 @@
 
 #include "flow.h"
 #include "rtp_frame.h"
+#include "rtp_reorder.h"
+#include "video_detect.h"
 
 #define MAX_VIEWERS 8
 #define FKEY_MAX_LEN 256
+
+/* Playback starts with this one, if none came whole */
+#define MAX_DAMAGED_KEYFRAMES 2
 
 /* Sent packets kept in case the browser asks for them again: enough for the
  * largest frame, in libdatachannel's fragments of about 1220 bytes */
@@ -240,10 +245,10 @@ struct webrtc_viewer {
 	uint64_t packets_sent;
 	uint64_t bytes_sent;
 	volatile int ready;          /* Track is open and ready */
-	char *local_sdp;             /* Generated local SDP (answer) */
-	pthread_cond_t sdp_cond;     /* Signal when SDP is ready */
-	int sdp_ready;               /* Flag for SDP availability */
+	pthread_cond_t sdp_cond;     /* Signals sdp_ready */
+	int sdp_ready;               /* The answer has its ICE candidates */
 	int waiting_for_keyframe;    /* 1 = skip frames until a keyframe */
+	int damaged_keyframes;       /* Skipped so far */
 	unsigned int session;        /* Tells apart the uses of this slot */
 	const void *owner;           /* Client that made the offer */
 	time_t last_packet_time;     /* Last time a packet was forwarded */
@@ -252,11 +257,14 @@ struct webrtc_viewer {
 static struct webrtc_viewer viewers[MAX_VIEWERS];
 
 /*
- * The frame being put together for each viewer. Only the capture thread
- * (webrtc_bridge_forward_rtp) touches these, so closing a viewer can't free
- * a buffer in use; it starts afresh when the slot's session changes.
+ * The packets and frame being put together for each viewer. Only the capture
+ * thread (webrtc_bridge_forward_rtp) touches these, so closing a viewer can't
+ * free a buffer in use; it starts afresh when the slot's session changes.
  */
-static struct {
+static struct assembly {
+	struct webrtc_viewer *viewer;
+	int track;
+	struct rtp_reorder reorder;
 	struct rtp_frame frame;
 	unsigned int session;
 } assembly[MAX_VIEWERS];
@@ -296,7 +304,6 @@ static void on_state_change(int pc, rtcState state, void *ptr)
 /* Callback: ICE gathering state change */
 static void on_gathering_state_change(int pc, rtcGatheringState state, void *ptr)
 {
-	(void)pc; /* unused */
 	int viewer_id = (int)(intptr_t)ptr;
 	const char *state_str = "unknown";
 
@@ -308,6 +315,16 @@ static void on_gathering_state_change(int pc, rtcGatheringState state, void *ptr
 
 	syslog(LOG_DEBUG, "webrtc_bridge: viewer %d ICE gathering: %s",
 	       viewer_id, state_str);
+
+	if (state == RTC_GATHERING_COMPLETE) {
+		pthread_mutex_lock(&viewers_lock);
+		if (viewer_id >= 0 && viewer_id < MAX_VIEWERS &&
+		    viewers[viewer_id].in_use && viewers[viewer_id].pc == pc) {
+			viewers[viewer_id].sdp_ready = 1;
+			pthread_cond_signal(&viewers[viewer_id].sdp_cond);
+		}
+		pthread_mutex_unlock(&viewers_lock);
+	}
 }
 
 /* Callback: Track opened */
@@ -351,26 +368,6 @@ static void on_track_error(int id, const char *error, void *ptr)
 	int viewer_id = (int)(intptr_t)ptr;
 	syslog(LOG_ERR, "webrtc_bridge: viewer %d track error: %s",
 	       viewer_id, error ? error : "(null)");
-}
-
-/* Callback: Local description generated (answer) */
-static void on_local_description(int pc, const char *sdp, const char *type, void *ptr)
-{
-	(void)pc;
-	int viewer_id = (int)(intptr_t)ptr;
-
-	syslog(LOG_DEBUG, "webrtc_bridge: viewer %d local description type=%s",
-	       viewer_id, type ? type : "(null)");
-
-	pthread_mutex_lock(&viewers_lock);
-	if (viewer_id >= 0 && viewer_id < MAX_VIEWERS &&
-	    viewers[viewer_id].in_use && sdp) {
-		/* Store the SDP and signal that it's ready */
-		viewers[viewer_id].local_sdp = strdup(sdp);
-		viewers[viewer_id].sdp_ready = 1;
-		pthread_cond_signal(&viewers[viewer_id].sdp_cond);
-	}
-	pthread_mutex_unlock(&viewers_lock);
 }
 
 int webrtc_bridge_init(void)
@@ -461,7 +458,6 @@ int webrtc_bridge_handle_offer(const char *sdp_offer,
 	strncpy(v->fkey, fkey, FKEY_MAX_LEN - 1);
 	v->ssrc = ssrc;
 	v->codec = codec;
-	v->local_sdp = NULL;
 	v->sdp_ready = 0;
 	v->owner = owner;
 	v->session = ++last_session;
@@ -490,11 +486,10 @@ int webrtc_bridge_handle_offer(const char *sdp_offer,
 	v->pc = pc;
 	pthread_mutex_unlock(&viewers_lock);
 
-	/* Set callbacks - MUST set local description callback BEFORE setRemoteDescription */
+	/* Set callbacks */
 	rtcSetUserPointer(pc, (void *)(intptr_t)viewer_id);
 	rtcSetStateChangeCallback(pc, on_state_change);
 	rtcSetGatheringStateChangeCallback(pc, on_gathering_state_change);
-	rtcSetLocalDescriptionCallback(pc, on_local_description);
 
 	char profile_str[64] = "";
 	int selected_pt = 96;  /* Default dynamic payload type */
@@ -649,36 +644,34 @@ int webrtc_bridge_handle_offer(const char *sdp_offer,
 		}
 	}
 
-	/* Generate the answer - this triggers the local description callback */
+	/* Generate the answer, and gather our ICE candidates */
 	if (rtcSetLocalDescription(pc, NULL) < 0) {
 		syslog(LOG_ERR, "webrtc_bridge: failed to set local description");
 		goto error;
 	}
 
-	/* Wait for the local description callback to provide the SDP answer */
-	pthread_mutex_lock(&viewers_lock);
+	/* The candidates go in the answer: the browser may hide its own behind
+	 * mDNS names, which we'd have to look up to connect to it. There are
+	 * no STUN servers to ask, so this is quick. */
 	struct timespec timeout;
 	clock_gettime(CLOCK_REALTIME, &timeout);
-	timeout.tv_sec += 5; /* 5 second timeout */
+	timeout.tv_sec += 5;
 
+	pthread_mutex_lock(&viewers_lock);
 	while (!v->sdp_ready) {
-		int rc = pthread_cond_timedwait(&v->sdp_cond, &viewers_lock, &timeout);
-		if (rc != 0) {
-			syslog(LOG_ERR, "webrtc_bridge: timeout waiting for SDP answer");
+		if (pthread_cond_timedwait(&v->sdp_cond, &viewers_lock,
+		                           &timeout)) {
+			syslog(LOG_ERR, "webrtc_bridge: timeout gathering ICE "
+			       "candidates");
 			goto error_locked;
 		}
 	}
-
-	if (!v->local_sdp) {
-		syslog(LOG_ERR, "webrtc_bridge: SDP answer is null");
-		goto error_locked;
-	}
-
-	/* Copy the SDP answer to the output buffer */
-	snprintf(sdp_answer, answer_len, "%s", v->local_sdp);
-	free(v->local_sdp);
-	v->local_sdp = NULL;
 	pthread_mutex_unlock(&viewers_lock);
+
+	if (rtcGetLocalDescription(pc, sdp_answer, (int)answer_len) < 0) {
+		syslog(LOG_ERR, "webrtc_bridge: no SDP answer, or too long");
+		goto error;
+	}
 
 	syslog(LOG_INFO, "webrtc_bridge: viewer %d created for flow %s ssrc %u",
 	       viewer_id, fkey, ssrc);
@@ -701,10 +694,6 @@ error_locked:
 	v->track = -1;
 	v->pc = -1;
 
-	if (v->local_sdp) {
-		free(v->local_sdp);
-		v->local_sdp = NULL;
-	}
 	pthread_cond_destroy(&v->sdp_cond);
 	pthread_mutex_unlock(&viewers_lock);
 
@@ -767,13 +756,18 @@ static void send_frame(struct webrtc_viewer *v, int track,
                        struct rtp_frame *frame)
 {
 	const uint8_t *data;
-	int can_start;
-	size_t len = rtp_frame_finish(frame, &data, &can_start);
+	struct rtp_frame_info info;
+	size_t len = rtp_frame_finish(frame, &data, &info);
 
 	if (!len)
 		return;
 
-	if (v->waiting_for_keyframe && !can_start)
+	if (v->waiting_for_keyframe && !info.can_start)
+		return;
+	/* A damaged frame does more harm than the last one shown again. But
+	 * where large keyframes rarely come whole, start with a damaged one. */
+	if (info.damaged && (!v->waiting_for_keyframe ||
+	                     ++v->damaged_keyframes < MAX_DAMAGED_KEYFRAMES))
 		return;
 	v->waiting_for_keyframe = 0;
 
@@ -788,6 +782,44 @@ static void send_frame(struct webrtc_viewer *v, int track,
 	rtcSendMessage(track, (const char *)data, (int)len);
 }
 
+/* Takes the stream's packets in order (rtp_reorder_deliver) */
+static void add_packet(void *ctx, const uint8_t *packet, size_t len, int lost)
+{
+	struct assembly *a = ctx;
+	struct rtp_frame *frame = &a->frame;
+	uint32_t timestamp = video_detect_get_rtp_timestamp(packet, len);
+	size_t hdr_len = video_detect_rtp_header_len(packet, len);
+	const uint8_t *payload = packet + hdr_len;
+
+	if (!hdr_len)
+		return;
+	len -= hdr_len;
+
+	if (lost)
+		rtp_frame_lost(frame);
+	if (frame->timestamp != timestamp) {
+		/* The last one had no marker bit, or it was lost */
+		send_frame(a->viewer, a->track, frame);
+		frame->timestamp = timestamp;
+		/* Only the last frame lost packets, if this is a new start */
+		if (lost && !rtp_frame_starts_with(frame, payload, len))
+			rtp_frame_lost(frame);
+	}
+	if (len)
+		rtp_frame_add(frame, payload, len);
+
+	if (RTP_MARKER((const struct hdr_rtp *)packet)) /* its last packet */
+		send_frame(a->viewer, a->track, frame);
+}
+
+static uint64_t monotonic_ms(void)
+{
+	struct timespec ts;
+
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (uint64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
 void webrtc_bridge_forward_rtp(const uint8_t *rtp_packet,
                                size_t len,
                                const struct flow *f,
@@ -795,78 +827,39 @@ void webrtc_bridge_forward_rtp(const uint8_t *rtp_packet,
 {
 	(void)f; /* TODO: use for flow key matching */
 
-	if (!initialized || !rtp_packet || len == 0)
+	if (!initialized || !rtp_packet || len < 12)
 		return;
-
-	/* Quick lockless check - avoid any lock overhead if no viewers */
-	int any_viewers = 0;
-	for (int i = 0; i < MAX_VIEWERS; i++) {
-		if (!viewers[i].in_use) {
-			/* Up to 2 MiB: don't keep it for a closed viewer */
-			if (assembly[i].frame.buf)
-				rtp_frame_free(&assembly[i].frame);
-		} else if (viewers[i].ready && viewers[i].ssrc == ssrc) {
-			any_viewers = 1;
-		}
-	}
-
-	if (!any_viewers)
-		return;
-
-	if (len < 13) return; /* Need at least RTP header + 1 byte payload */
-
-	/* Extract RTP timestamp (bytes 4-7, big-endian) */
-	uint32_t rtp_timestamp = ((uint32_t)rtp_packet[4] << 24) |
-	                         ((uint32_t)rtp_packet[5] << 16) |
-	                         ((uint32_t)rtp_packet[6] << 8) |
-	                         ((uint32_t)rtp_packet[7]);
-
-	const uint8_t *payload = rtp_packet + 12;
-	size_t payload_len = len - 12;
-
-	/* Handle RTP header extensions if present */
-	if (rtp_packet[0] & 0x10) {
-		if (payload_len < 4) return;
-		uint16_t ext_len = (payload[2] << 8) | payload[3];
-		size_t ext_bytes = 4 + ext_len * 4;
-		if (payload_len < ext_bytes) return;
-		payload += ext_bytes;
-		payload_len -= ext_bytes;
-	}
-
-	if (payload_len < 1) return;
 
 	/*
-	 * Process each matching viewer.
 	 * We don't hold the lock while calling rtcSendMessage to avoid deadlock
 	 * with libdatachannel callbacks that also need the lock.
 	 */
 	for (int i = 0; i < MAX_VIEWERS; i++) {
 		struct webrtc_viewer *v = &viewers[i];
+		struct assembly *a = &assembly[i];
 
-		/* Quick lockless check */
-		if (!v->in_use || !v->ready || v->ssrc != ssrc)
+		if (!v->in_use) {
+			/* Up to 2 MiB: don't keep it for a closed viewer */
+			if (a->frame.buf)
+				rtp_frame_free(&a->frame);
+			rtp_reorder_reset(&a->reorder);
+			continue;
+		}
+		if (!v->ready || v->ssrc != ssrc)
 			continue;
 
-		int track = v->track;
-		if (track < 0)
+		a->viewer = v;
+		a->track = v->track;
+		if (a->track < 0)
 			continue;
 
-		struct rtp_frame *frame = &assembly[i].frame;
-		if (assembly[i].session != v->session) {
-			assembly[i].session = v->session;
-			rtp_frame_reset(frame, v->codec == RTC_CODEC_H265);
+		if (a->session != v->session) {
+			a->session = v->session;
+			rtp_frame_reset(&a->frame, v->codec == RTC_CODEC_H265);
+			rtp_reorder_reset(&a->reorder);
 		}
-
-		/* The marker bit ends a frame; if that packet was lost, the
-		 * next frame's timestamp does */
-		if (frame->timestamp != rtp_timestamp) {
-			send_frame(v, track, frame);
-			frame->timestamp = rtp_timestamp;
-		}
-		rtp_frame_add(frame, payload, payload_len);
-		if (rtp_packet[1] & 0x80)
-			send_frame(v, track, frame);
+		rtp_reorder_add(&a->reorder, rtp_packet, len, monotonic_ms(),
+		                add_packet, a);
 
 		v->packets_sent++;
 		v->bytes_sent += len;
@@ -912,10 +905,6 @@ void webrtc_bridge_close_viewer(int viewer_id, const void *owner)
 		rtcDeletePeerConnection(pc);
 
 	/* Clean up remaining state (no lock needed, viewer is already marked inactive) */
-	if (v->local_sdp) {
-		free(v->local_sdp);
-		v->local_sdp = NULL;
-	}
 	pthread_cond_destroy(&v->sdp_cond);
 }
 

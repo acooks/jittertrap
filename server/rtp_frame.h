@@ -28,13 +28,19 @@ struct rtp_frame {
 	size_t len;           /* complete NAL units, with their lengths */
 	size_t open_len;      /* fragmented NAL unit so far; 0 if none */
 	int keyframe;
-	int failed;           /* too large or out of memory: drop it */
+	int damaged;          /* incomplete, too large or out of memory */
 
 	/* The latest parameter sets, which a decoder needs to start */
 	struct {
 		uint8_t data[RTP_FRAME_MAX_PARAM_SIZE];
 		size_t len;
 	} params[RTP_FRAME_MAX_PARAM_SETS];
+};
+
+struct rtp_frame_info {
+	int can_start; /* A decoder can start here: it's a keyframe, with
+	                * every parameter set needed */
+	int damaged;
 };
 
 /* Start a new stream. Keeps the buffer; *f must be zeroed the first time. */
@@ -46,13 +52,20 @@ void rtp_frame_free(struct rtp_frame *f);
 /* Add an RTP packet's payload to the frame */
 void rtp_frame_add(struct rtp_frame *f, const uint8_t *payload, size_t len);
 
+/* Packets are missing before the next one added: the frame is damaged, and a
+ * slice being put together is cut short there */
+void rtp_frame_lost(struct rtp_frame *f);
+
+/* Whether a payload is sure to be the first of its frame */
+int rtp_frame_starts_with(const struct rtp_frame *f, const uint8_t *payload,
+                          size_t len);
+
 /*
  * End the frame, and start the next. Returns its size, or 0 if there's
  * nothing to send. *data is valid until the next rtp_frame_add. Keyframes
- * start with the parameter sets; *can_start is whether a decoder can start
- * here (a keyframe, with every parameter set it needs).
+ * start with the parameter sets.
  */
 size_t rtp_frame_finish(struct rtp_frame *f, const uint8_t **data,
-                        int *can_start);
+                        struct rtp_frame_info *info);
 
 #endif /* RTP_FRAME_H */

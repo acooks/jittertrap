@@ -42,9 +42,6 @@ static void append(struct rtp_frame *f, const uint8_t *data, size_t len)
 {
 	size_t end = HEADROOM + f->len + LEN_SIZE + f->open_len;
 
-	if (f->failed)
-		return;
-
 	if (end + len > f->cap) {
 		size_t cap = f->cap ? f->cap : INITIAL_CAP;
 		uint8_t *buf;
@@ -53,7 +50,8 @@ static void append(struct rtp_frame *f, const uint8_t *data, size_t len)
 			cap *= 2;
 		buf = cap <= RTP_FRAME_MAX_SIZE ? realloc(f->buf, cap) : NULL;
 		if (!buf) {
-			f->failed = 1;
+			f->damaged = 1;
+			f->open_len = 0;
 			return;
 		}
 		f->buf = buf;
@@ -71,7 +69,7 @@ static void close_nal(struct rtp_frame *f)
 	int type, param;
 
 	f->open_len = 0;
-	if (f->failed || !len)
+	if (!len)
 		return;
 
 	nal = f->buf + HEADROOM + f->len + LEN_SIZE;
@@ -88,8 +86,7 @@ static void close_nal(struct rtp_frame *f)
 	if (type == (f->h265 ? H265_NAL_AUD : H264_NAL_AUD))
 		return;
 
-	if (f->h265 ? type >= H265_NAL_IRAP_MIN && type <= H265_NAL_IRAP_MAX
-	            : type == H264_NAL_IDR)
+	if (f->h265 ? H265_NAL_IS_IRAP(type) : type == H264_NAL_IDR)
 		f->keyframe = 1;
 
 	put_len(nal - LEN_SIZE, len);
@@ -183,21 +180,79 @@ static int have_params(const struct rtp_frame *f)
 	return 1;
 }
 
+void rtp_frame_lost(struct rtp_frame *f)
+{
+	f->damaged = 1;
+	/* A cut slice still has some of the picture; the rest is no use */
+	if (f->open_len &&
+	    param_index(f, nal_type(f, f->buf[HEADROOM + f->len + LEN_SIZE])) < 0)
+		close_nal(f);
+	f->open_len = 0;
+}
+
+/* Whether a NAL unit (or the start of one) comes first in its frame */
+static int nal_starts_frame(const struct rtp_frame *f, const uint8_t *nal,
+                            size_t len)
+{
+	int type;
+
+	if (!len)
+		return 0;
+	type = nal_type(f, nal[0]);
+	if (param_index(f, type) >= 0)
+		return 1;
+	/* A slice is if its first field says so: first_slice_segment_in_pic,
+	 * or first_mb_in_slice, whose 0 is coded as a 1 bit */
+	if (f->h265)
+		return type == H265_NAL_AUD || type == H265_NAL_PREFIX_SEI ||
+		       (type < H265_NAL_VPS && len > 2 && nal[2] & 0x80);
+	return type == H264_NAL_AUD || type == H264_NAL_SEI ||
+	       (type >= H264_NAL_SLICE && type <= H264_NAL_IDR && len > 1 &&
+	        nal[1] & 0x80);
+}
+
+int rtp_frame_starts_with(const struct rtp_frame *f, const uint8_t *payload,
+                          size_t len)
+{
+	size_t hdr_len = f->h265 ? 2 : 1;
+	uint8_t nal[3];
+	int type;
+
+	if (len < hdr_len + 3)
+		return 0;
+	type = nal_type(f, payload[0]);
+
+	if (type == (f->h265 ? H265_NAL_AP : H264_NAL_STAP_A))
+		return nal_starts_frame(f, payload + hdr_len + 2,
+		                        len - hdr_len - 2);
+	if (type != (f->h265 ? H265_NAL_FU : H264_NAL_FU_A))
+		return nal_starts_frame(f, payload, len);
+	if (!(payload[hdr_len] & 0x80))
+		return 0;
+	/* As the NAL unit it is the start of */
+	nal[0] = f->h265 ? (payload[hdr_len] & 0x3F) << 1
+	                 : payload[hdr_len] & 0x1F;
+	nal[1] = f->h265 ? payload[1] : payload[2];
+	nal[2] = payload[3];
+	return nal_starts_frame(f, nal, sizeof(nal));
+}
+
 static void clear_frame(struct rtp_frame *f)
 {
 	f->len = 0;
 	f->open_len = 0;
 	f->keyframe = 0;
-	f->failed = 0;
+	f->damaged = 0;
 }
 
 size_t rtp_frame_finish(struct rtp_frame *f, const uint8_t **data,
-                        int *can_start)
+                        struct rtp_frame_info *info)
 {
 	size_t start = HEADROOM;
-	size_t len = f->failed ? 0 : f->len;
+	size_t len = f->len;
 
-	*can_start = len && f->keyframe && have_params(f);
+	info->can_start = len && f->keyframe && have_params(f);
+	info->damaged = f->damaged;
 	if (len && f->keyframe) {
 		for (int i = RTP_FRAME_MAX_PARAM_SETS - 1; i >= 0; i--) {
 			size_t n = f->params[i].len;
