@@ -587,6 +587,16 @@ static void test_three_queriers(void)
 	assert(problems(600 * SEC).several);
 }
 
+/* Both ask only every 10 minutes, as they tell */
+static void test_several_slow(void)
+{
+	for (int now = 600; now <= 3600; now += 600) {
+		ask(A, 3, "0.0.0.0", 10000, 2, 600, now * SEC);
+		ask(B, 3, "0.0.0.0", 10000, 2, 600, (now + 60) * SEC);
+		assert(problems((now + 61) * SEC).several == (now >= 1800));
+	}
+}
+
 /* A host leaves after its subscription ran out here */
 static void test_late_leave(void)
 {
@@ -606,13 +616,30 @@ static void test_late_leave(void)
 	old(B, IGMP_REPORT, 2, G, 5000 * SEC);
 	mcast_table_expire(t, 5300 * SEC);
 	old(B, IGMP_LEAVE, 2, G, 5301 * SEC);
+	old(B, IGMP_LEAVE, 2, G, 5301 * SEC); /* seen twice */
 	assert(ran_out());
+	old(A, IGMP_LEAVE, 2, G, 5302 * SEC);
+	assert(!ran_out());
+
+	/* A vanished long before, and won't leave */
+	v3(A, IGMP_TO_EXCLUDE, G, NULL, 5400 * SEC);
+	v3(B, IGMP_TO_EXCLUDE, G, NULL, 5500 * SEC);
+	mcast_table_expire(t, 5670 * SEC);
+	mcast_table_expire(t, 5770 * SEC);
+	assert(ran_out());
+	v3(B, IGMP_TO_INCLUDE, G, NULL, 5771 * SEC);
+	assert(!ran_out());
 
 	v3(B, IGMP_ALLOW_NEW, "232.1.1.1", A, 6000 * SEC);
+	v3(B, IGMP_ALLOW_NEW, "232.1.1.2", A, 6000 * SEC);
+	v3(B, IGMP_ALLOW_NEW, "232.1.1.2", "10.0.0.9", 6000 * SEC);
 	mcast_table_expire(t, 6300 * SEC);
 	assert(mcast_table_find(t, ip("232.1.1.1"))->ran_out);
 	v3(B, IGMP_BLOCK_OLD, "232.1.1.1", A, 6301 * SEC);
 	assert(!mcast_table_find(t, ip("232.1.1.1"))->ran_out);
+	/* It still wants the other source */
+	v3(B, IGMP_BLOCK_OLD, "232.1.1.2", A, 6301 * SEC);
+	assert(mcast_table_find(t, ip("232.1.1.2"))->ran_out);
 }
 
 /* As above, but the one in charge is gone, and the other takes over */
@@ -649,7 +676,7 @@ int main(void)
 	                          test_rare_queries, test_usual_queries,
 	                          test_several_queriers, test_failover,
 	                          test_several_at_odds, test_querier_restarts,
-	                          test_three_queriers,
+	                          test_three_queriers, test_several_slow,
 	                          test_late_leave,
 	                          test_several_on_a_bridge, test_ended_groups,
 	                          test_ended_group_is_forgotten, test_weight };

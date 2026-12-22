@@ -48,8 +48,9 @@
  * after this long: some ask only every 5 minutes */
 #define MCAST_QUERIER_MISSED_MS 360000
 
-/* A querier that asks out of turn twice within this time goes on doing so. When
- * one takes over from another, or starts, it does it once. */
+/* A querier that asks out of turn twice within this time, or 3 times its
+ * interval if that is longer, goes on doing so. When one takes over from
+ * another, or starts, it does it once. */
 #define MCAST_OUT_OF_TURN_MS 600000
 
 /* Answers can be this much later than asked for, on their way */
@@ -80,14 +81,24 @@ struct mcast_sender {
 	uint64_t last_packet;
 };
 
+/* A member whose subscription ran out */
+struct mcast_ended_member {
+	struct in_addr addr;
+	uint8_t num_sources; /* If it wanted only those; else 0 */
+};
+
+#define MCAST_MAX_ENDED 8 /* per group; if there are more, they aren't kept */
+
 struct mcast_group {
 	struct in_addr addr;
 	struct mcast_member *members;
 	unsigned int num_members;
 	int members_left_out; /* There was no room for some, which may be there */
-	unsigned int num_ran_out; /* Members, since the last one was added */
-	uint64_t ran_out; /* When the last member's subscription did, without
-	                   * anyone leaving. 0: it didn't, or there are new ones */
+	uint64_t ran_out; /* When the last members' subscriptions did, without
+	                   * them leaving. 0: they didn't, or there are new
+	                   * members, or they have left since */
+	struct mcast_ended_member ended[MCAST_MAX_ENDED]; /* These did */
+	unsigned int num_ended; /* May be more than fit */
 	struct mcast_sender *senders;
 	unsigned int num_senders;
 	uint64_t packets; /* of all senders, forgotten ones too */

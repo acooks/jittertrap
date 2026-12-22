@@ -221,6 +221,9 @@ all: $(PROG) $(INSTALLED_PROG) Makefile ../make.config
 	@echo Allowed Interfaces: $(ALLOWED_IFACES)
 	@echo -----------------------------------
 
+# Their structs are used here: an object from before a change reads garbage
+$(OBJECTS): $(wildcard ../deps/toptalk/*.h ../messages/include/*.h)
+
 %.o: %.c %.h
 	$(COMPILE.c) $(DEFINES) $< -o $@
 
