@@ -18,6 +18,7 @@ server/.pkglibdir
 server/test-mq
 server/test-mq-mt
 server/test-ws-origin
+server/test-rtp-frame
 server/*.o
 server/__pycache__/
 deps/toptalk/*.o

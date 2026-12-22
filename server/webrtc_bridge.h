@@ -44,6 +44,7 @@ void webrtc_bridge_cleanup(void);
  * @param codec        Codec type (RTC_CODEC_H264, etc)
  * @param sdp_answer   Buffer to store generated SDP answer
  * @param answer_len   Size of sdp_answer buffer
+ * @param owner        Client making the offer; only it can use the viewer
  *
  * Returns viewer_id on success (>= 0), -1 on error.
  */
@@ -52,7 +53,8 @@ int webrtc_bridge_handle_offer(const char *sdp_offer,
                                uint32_t ssrc,
                                int codec,
                                char *sdp_answer,
-                               size_t answer_len);
+                               size_t answer_len,
+                               const void *owner);
 
 /*
  * Add an ICE candidate from the browser.
@@ -60,12 +62,14 @@ int webrtc_bridge_handle_offer(const char *sdp_offer,
  * @param viewer_id    Viewer ID from webrtc_bridge_handle_offer
  * @param candidate    ICE candidate string
  * @param mid          Media ID
+ * @param owner        Client that made the offer
  *
  * Returns 0 on success, -1 on error.
  */
 int webrtc_bridge_add_ice_candidate(int viewer_id,
                                     const char *candidate,
-                                    const char *mid);
+                                    const char *mid,
+                                    const void *owner);
 
 /*
  * Forward an RTP packet to any active WebRTC viewers watching this flow.
@@ -85,8 +89,12 @@ void webrtc_bridge_forward_rtp(const uint8_t *rtp_packet,
  * Stop and close a viewer session.
  *
  * @param viewer_id    Viewer ID to close
+ * @param owner        Client that made the offer; others can't close it
  */
-void webrtc_bridge_close_viewer(int viewer_id);
+void webrtc_bridge_close_viewer(int viewer_id, const void *owner);
+
+/* Close all of a client's viewers, when it disconnects */
+void webrtc_bridge_close_owner(const void *owner);
 
 /*
  * Check if there are any active viewers for a given flow/ssrc.

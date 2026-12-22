@@ -2,7 +2,11 @@
 #define JT_SERVER_MSG_HANDLER_H
 
 int jt_server_tick(void);
-int jt_server_msg_receive(char *in, int len);
+
+/* Handle a message from a client, identified by any pointer unique to it.
+ * *reply is set to a message for that client only, to free(), or NULL. */
+int jt_server_msg_receive(const void *client, char *in, int len, char **reply);
+void jt_server_client_closed(const void *client);
 
 int jt_srv_send_iface_list(void);
 int jt_srv_send_select_iface(void);

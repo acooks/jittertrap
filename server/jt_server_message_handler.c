@@ -569,7 +569,13 @@ static int trigger_pcap(void *data)
 
 /* ========== WebRTC handlers ========== */
 
-static int handle_webrtc_offer(void *data)
+/* Make a message for the client being handled, rather than for all of them */
+static int make_reply(int msg_type, void *msg_data, char **reply)
+{
+	return jt_messages[msg_type].to_json_string(msg_data, reply) ? -1 : 0;
+}
+
+static int handle_webrtc_offer(void *data, const void *client, char **reply)
 {
 #ifdef ENABLE_WEBRTC_PLAYBACK
 	struct jt_msg_webrtc_offer *msg = data;
@@ -581,7 +587,7 @@ static int handle_webrtc_offer(void *data)
 
 	viewer_id = webrtc_bridge_handle_offer(msg->sdp, msg->fkey, msg->ssrc,
 	                                        msg->codec, sdp_answer,
-	                                        sizeof(sdp_answer));
+	                                        sizeof(sdp_answer), client);
 	if (viewer_id < 0) {
 		struct jt_msg_video_error errmsg;
 		const char *code;
@@ -619,7 +625,7 @@ static int handle_webrtc_offer(void *data)
 
 		snprintf(errmsg.code, sizeof(errmsg.code), "%s", code);
 		snprintf(errmsg.message, sizeof(errmsg.message), "%s", message);
-		jt_srv_send(JT_MSG_VIDEO_ERROR_V1, &errmsg);
+		make_reply(JT_MSG_VIDEO_ERROR_V1, &errmsg, reply);
 		return -1;
 	}
 
@@ -627,23 +633,27 @@ static int handle_webrtc_offer(void *data)
 	struct jt_msg_webrtc_answer answer;
 	answer.viewer_id = viewer_id;
 	snprintf(answer.sdp, sizeof(answer.sdp), "%s", sdp_answer);
-	jt_srv_send(JT_MSG_WEBRTC_ANSWER_V1, &answer);
+	if (make_reply(JT_MSG_WEBRTC_ANSWER_V1, &answer, reply)) {
+		webrtc_bridge_close_viewer(viewer_id, client);
+		return -1;
+	}
 
 	syslog(LOG_INFO, "WebRTC answer sent, viewer_id=%d\n", viewer_id);
 	return 0;
 #else
 	(void)data;
+	(void)client;
 	syslog(LOG_WARNING, "WebRTC playback not enabled (compile with ENABLE_WEBRTC_PLAYBACK=1)\n");
 	struct jt_msg_video_error errmsg;
 	snprintf(errmsg.code, sizeof(errmsg.code), "not_available");
 	snprintf(errmsg.message, sizeof(errmsg.message),
 	         "WebRTC playback not enabled on server");
-	jt_srv_send(JT_MSG_VIDEO_ERROR_V1, &errmsg);
+	make_reply(JT_MSG_VIDEO_ERROR_V1, &errmsg, reply);
 	return -1;
 #endif
 }
 
-static int handle_webrtc_ice(void *data)
+static int handle_webrtc_ice(void *data, const void *client)
 {
 #ifdef ENABLE_WEBRTC_PLAYBACK
 	struct jt_msg_webrtc_ice *msg = data;
@@ -652,7 +662,8 @@ static int handle_webrtc_ice(void *data)
 	       msg->viewer_id, msg->mid);
 
 	int err = webrtc_bridge_add_ice_candidate(msg->viewer_id,
-	                                           msg->candidate, msg->mid);
+	                                           msg->candidate, msg->mid,
+	                                           client);
 	if (err != 0) {
 		syslog(LOG_ERR, "WebRTC add ICE candidate failed\n");
 		return -1;
@@ -660,21 +671,23 @@ static int handle_webrtc_ice(void *data)
 	return 0;
 #else
 	(void)data;
+	(void)client;
 	return -1;
 #endif
 }
 
-static int handle_webrtc_stop(void *data)
+static int handle_webrtc_stop(void *data, const void *client)
 {
 #ifdef ENABLE_WEBRTC_PLAYBACK
 	struct jt_msg_webrtc_stop *msg = data;
 
 	syslog(LOG_INFO, "WebRTC stop requested: viewer_id=%d\n", msg->viewer_id);
 
-	webrtc_bridge_close_viewer(msg->viewer_id);
+	webrtc_bridge_close_viewer(msg->viewer_id, client);
 	return 0;
 #else
 	(void)data;
+	(void)client;
 	return 0;
 #endif
 }
@@ -949,7 +962,8 @@ int jt_server_tick(void)
 	return 0;
 }
 
-static int jt_msg_handler(char *in_unsafe, int len, const int *msg_type_arr)
+static int jt_msg_handler(char *in_unsafe, int len, const int *msg_type_arr,
+                          const void *client, char **reply)
 {
 	json_t *root;
 	json_error_t error;
@@ -1028,13 +1042,13 @@ static int jt_msg_handler(char *in_unsafe, int len, const int *msg_type_arr)
 		err = trigger_pcap(data);
 		break;
 	case JT_MSG_WEBRTC_OFFER_V1:
-		err = handle_webrtc_offer(data);
+		err = handle_webrtc_offer(data, client, reply);
 		break;
 	case JT_MSG_WEBRTC_ICE_V1:
-		err = handle_webrtc_ice(data);
+		err = handle_webrtc_ice(data, client);
 		break;
 	case JT_MSG_WEBRTC_STOP_V1:
-		err = handle_webrtc_stop(data);
+		err = handle_webrtc_stop(data, client);
 		break;
 	default:
 		/* no way to get here, right? */
@@ -1046,7 +1060,17 @@ static int jt_msg_handler(char *in_unsafe, int len, const int *msg_type_arr)
 }
 
 /* handle messages received from client in server */
-int jt_server_msg_receive(char *in, int len)
+int jt_server_msg_receive(const void *client, char *in, int len, char **reply)
 {
-	return jt_msg_handler(in, len, &jt_msg_types_c2s[0]);
+	*reply = NULL;
+	return jt_msg_handler(in, len, &jt_msg_types_c2s[0], client, reply);
+}
+
+void jt_server_client_closed(const void *client)
+{
+#ifdef ENABLE_WEBRTC_PLAYBACK
+	webrtc_bridge_close_owner(client);
+#else
+	(void)client;
+#endif
 }

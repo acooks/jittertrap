@@ -91,6 +91,7 @@ SOURCES = \
  capabilities.c \
  ws_origin.c \
  webrtc_bridge.c \
+ rtp_frame.c \
 
 
 HEADERS = \
@@ -119,6 +120,7 @@ HEADERS = \
  capabilities.h \
  ws_origin.h \
  webrtc_bridge.h \
+ rtp_frame.h \
 
 OBJECTS += compute_thread.o
 OBJECTS += server-main.o
@@ -144,6 +146,7 @@ OBJECTS += pcap_buffer.o
 OBJECTS += capabilities.o
 OBJECTS += ws_origin.o
 OBJECTS += webrtc_bridge.o
+OBJECTS += rtp_frame.o
 
 
 MESSAGEHEADERS = \
@@ -283,17 +286,21 @@ test-slist: test_slist.c slist.o
 test-pcap: test_pcap_buffer.c pcap_buffer.o
 	$(CC) -o test-pcap test_pcap_buffer.c pcap_buffer.o $(CFLAGS) -O0 $(DEFINES) -lpcap -lpthread
 
+test-rtp-frame: test_rtp_frame.c rtp_frame.o
+	$(CC) -o test-rtp-frame test_rtp_frame.c rtp_frame.o $(CFLAGS) -O0 $(DEFINES)
+
 test-ws-origin: test_ws_origin.c ws_origin.o
 	$(CC) -o test-ws-origin test_ws_origin.c ws_origin.o $(CFLAGS) -O0 $(DEFINES)
 
 .PHONY: test
-test: test-mq test-mq-mt test-multi-mq test-slist test-pcap test-ws-origin
+test: test-mq test-mq-mt test-multi-mq test-slist test-pcap test-ws-origin test-rtp-frame
 	./test-mq >/dev/null
 	./test-mq-mt
 	./test-multi-mq >/dev/null
 	./test-slist
 	./test-pcap
 	./test-ws-origin
+	./test-rtp-frame
 	@echo -e "Test OK\n"
 
 # Integration tests run a real jt-server, which needs capture privileges.
@@ -328,6 +335,12 @@ test-rate-limit: jt-server check-caps
 .PHONY: test-malformed-messages
 test-malformed-messages: jt-server check-caps
 	python3 ./test-malformed-messages.py --binary ./jt-server
+
+# Integration test: a client's video viewers are its own, and only it gets the
+# replies about them. Same runtime requirements as test-iface-recovery.
+.PHONY: test-webrtc-clients
+test-webrtc-clients: jt-server check-caps
+	python3 ./test-webrtc-clients.py --binary ./jt-server
 
 # Integration test: websockets from other sites' pages are refused (see
 # ws_origin.h).
@@ -365,17 +378,18 @@ SANITIZER_FLAGS = -fsanitize=address -fno-omit-frame-pointer -g -O1
 test-asan: clean
 	@echo "Building and running tests with AddressSanitizer..."
 	$(MAKE) CFLAGS="$(CFLAGS) $(SANITIZER_FLAGS)" LDFLAGS="$(LDFLAGS) $(SANITIZER_FLAGS)" \
-		test-mq test-mq-mt test-multi-mq test-slist test-pcap test-ws-origin
+		test-mq test-mq-mt test-multi-mq test-slist test-pcap test-ws-origin test-rtp-frame
 	ASAN_OPTIONS=detect_leaks=0 ./test-mq >/dev/null
 	ASAN_OPTIONS=detect_leaks=0 ./test-mq-mt
 	ASAN_OPTIONS=detect_leaks=0 ./test-multi-mq >/dev/null
 	ASAN_OPTIONS=detect_leaks=0 ./test-slist
 	ASAN_OPTIONS=detect_leaks=0 ./test-pcap
 	ASAN_OPTIONS=detect_leaks=0 ./test-ws-origin
+	ASAN_OPTIONS=detect_leaks=0 ./test-rtp-frame
 	@echo "ASan tests passed!"
 
 .PHONY: clean
 clean:
 	rm $(PROG) $(PROG).install .pkglibdir *.o || true
-	rm test-mq test-mq-mt test-multi-mq test-pcap test-ws-origin bench-mq-mt || true
+	rm test-mq test-mq-mt test-multi-mq test-pcap test-ws-origin test-rtp-frame bench-mq-mt || true
 	rm *.gcno *.gcov *.gcda || true

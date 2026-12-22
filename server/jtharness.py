@@ -5,12 +5,16 @@ interfaces and scans the server log for sanitizer reports.
 """
 
 import asyncio
+import json
 import os
+import re
 import signal
 import socket
 import subprocess
 import sys
+import zlib
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 try:
     import websockets
@@ -133,3 +137,22 @@ def ws_connect(port, origin=None):
     Origin header only if one is given (as a browser would)."""
     return websockets.connect(f"ws://localhost:{port}/", subprotocols=["jittertrap"],
                               compression=None, origin=origin)
+
+
+def ws_dictionary():
+    """The compression dictionary, from the C source."""
+    src = (Path(__file__).parent / "../messages/src/jt_ws_compress.c").read_text()
+    body = src.split("jt_ws_dictionary[] =", 1)[1].split(";\n", 1)[0]
+    body = re.sub(r"/\*.*?\*/", "", body, flags=re.S)
+    return "".join(json.loads(s) for s in re.findall(r'"(?:\\.|[^"\\])*"', body)).encode()
+
+
+WS_DICTIONARY = ws_dictionary()
+
+
+def parse_frame(raw):
+    """The message in a websocket frame from the server: JSON text, or raw
+    deflate after a header byte in a binary frame."""
+    if isinstance(raw, bytes):
+        raw = zlib.decompressobj(-zlib.MAX_WBITS, zdict=WS_DICTIONARY).decompress(raw[1:])
+    return json.loads(raw)

@@ -18,263 +18,16 @@
 #include <ctype.h>
 
 #include "flow.h"
+#include "rtp_frame.h"
 
 #define MAX_VIEWERS 8
 #define FKEY_MAX_LEN 256
-#define MAX_NAL_SIZE 65536
 
-/*
- * H.264 RTP Depacketization
- *
- * H.264 can be packetized in RTP in several ways (RFC 6184):
- * - Single NAL Unit Mode: One NAL per RTP packet
- * - Non-interleaved Mode: FU-A fragmentation + STAP-A aggregation
- *
- * NAL unit types (first byte & 0x1F):
- * - 1-23: Single NAL unit
- * - 24 (STAP-A): Aggregation packet
- * - 28 (FU-A): Fragmentation unit
- */
-
-/* NAL unit reassembly buffer per viewer */
-struct nal_reassembly {
-	uint8_t buffer[MAX_NAL_SIZE];
-	size_t len;
-	int in_progress;
-	uint8_t nal_header;
-};
-
-/* SPS/PPS storage - needed for mid-stream joins (H.264) */
-#define MAX_SPS_SIZE 256
-#define MAX_PPS_SIZE 256
-struct h264_params {
-	uint8_t sps[MAX_SPS_SIZE];
-	size_t sps_len;
-	uint8_t pps[MAX_PPS_SIZE];
-	size_t pps_len;
-	int have_sps;
-	int have_pps;
-};
-
-/* VPS/SPS/PPS storage for H.265 - needed for mid-stream joins */
-#define MAX_VPS_SIZE 256
-struct h265_params {
-	uint8_t vps[MAX_VPS_SIZE];
-	size_t vps_len;
-	uint8_t sps[MAX_SPS_SIZE];
-	size_t sps_len;
-	uint8_t pps[MAX_PPS_SIZE];
-	size_t pps_len;
-	int have_vps;
-	int have_sps;
-	int have_pps;
-};
-
-/*
- * Send NAL unit with 4-byte big-endian length prefix.
- * libdatachannel's H264 packetizer expects this format by default.
- */
-static int send_nal_with_length(int track, const uint8_t *nal, size_t nal_len,
-                                 uint32_t timestamp, int codec)
-{
-	if (nal_len == 0 || nal_len > MAX_NAL_SIZE - 4)
-		return -1;
-
-	/*
-	 * Set the RTP timestamp before sending.
-	 * This is critical for proper access unit delineation.
-	 *
-	 * Note: libdatachannel 0.21.x may have issues with H.265 timestamp
-	 * setting, but we try anyway since proper timestamps are needed
-	 * for the decoder to properly order frames.
-	 */
-	int ts_ret = rtcSetTrackRtpTimestamp(track, timestamp);
-	if (ts_ret < 0) {
-		static int ts_err_logged = 0;
-		if (ts_err_logged < 10) {
-			syslog(LOG_WARNING, "webrtc_bridge: rtcSetTrackRtpTimestamp failed "
-			       "(ret=%d) for track %d, codec=%d, ts=%u",
-			       ts_ret, track, codec, timestamp);
-			ts_err_logged++;
-		}
-	}
-
-	uint8_t buf[MAX_NAL_SIZE + 4];
-	/* 4-byte big-endian length prefix */
-	buf[0] = (nal_len >> 24) & 0xFF;
-	buf[1] = (nal_len >> 16) & 0xFF;
-	buf[2] = (nal_len >> 8) & 0xFF;
-	buf[3] = nal_len & 0xFF;
-	memcpy(buf + 4, nal, nal_len);
-
-	return rtcSendMessage(track, (const char *)buf, (int)(nal_len + 4));
-}
-
-/*
- * Store SPS or PPS for later use.
- */
-static void store_parameter_set(struct h264_params *h264, const uint8_t *nal, size_t len)
-{
-	uint8_t nal_type = nal[0] & 0x1F;
-
-	if (nal_type == 7 && len <= MAX_SPS_SIZE) {
-		/* SPS */
-		memcpy(h264->sps, nal, len);
-		h264->sps_len = len;
-		h264->have_sps = 1;
-	} else if (nal_type == 8 && len <= MAX_PPS_SIZE) {
-		/* PPS */
-		memcpy(h264->pps, nal, len);
-		h264->pps_len = len;
-		h264->have_pps = 1;
-	}
-}
-
-/*
- * Send SPS+PPS+IDR as a single access unit.
- * For mid-stream joins, the decoder needs SPS/PPS before it can decode.
- */
-static int send_idr_with_params(int track, struct h264_params *h264,
-                                 const uint8_t *idr, size_t idr_len,
-                                 uint32_t timestamp)
-{
-	if (!h264->have_sps || !h264->have_pps) {
-		return -1;
-	}
-
-	/* Set the RTP timestamp before sending */
-	rtcSetTrackRtpTimestamp(track, timestamp);
-
-	/* Build access unit: length+SPS + length+PPS + length+IDR */
-	size_t total = 4 + h264->sps_len + 4 + h264->pps_len + 4 + idr_len;
-	uint8_t *buf = malloc(total);
-	if (!buf) return -1;
-
-	size_t pos = 0;
-
-	/* SPS with length prefix */
-	buf[pos++] = (h264->sps_len >> 24) & 0xFF;
-	buf[pos++] = (h264->sps_len >> 16) & 0xFF;
-	buf[pos++] = (h264->sps_len >> 8) & 0xFF;
-	buf[pos++] = h264->sps_len & 0xFF;
-	memcpy(buf + pos, h264->sps, h264->sps_len);
-	pos += h264->sps_len;
-
-	/* PPS with length prefix */
-	buf[pos++] = (h264->pps_len >> 24) & 0xFF;
-	buf[pos++] = (h264->pps_len >> 16) & 0xFF;
-	buf[pos++] = (h264->pps_len >> 8) & 0xFF;
-	buf[pos++] = h264->pps_len & 0xFF;
-	memcpy(buf + pos, h264->pps, h264->pps_len);
-	pos += h264->pps_len;
-
-	/* IDR with length prefix */
-	buf[pos++] = (idr_len >> 24) & 0xFF;
-	buf[pos++] = (idr_len >> 16) & 0xFF;
-	buf[pos++] = (idr_len >> 8) & 0xFF;
-	buf[pos++] = idr_len & 0xFF;
-	memcpy(buf + pos, idr, idr_len);
-	pos += idr_len;
-
-	int ret = rtcSendMessage(track, (const char *)buf, (int)total);
-	free(buf);
-	return ret;
-}
-
-/*
- * Store VPS, SPS, or PPS for H.265.
- */
-static void store_h265_parameter_set(struct h265_params *h265, const uint8_t *nal, size_t len)
-{
-	if (len < 2) return;
-	uint8_t nal_type = (nal[0] >> 1) & 0x3F;
-
-	if (nal_type == 32 && len <= MAX_VPS_SIZE) {
-		/* VPS */
-		memcpy(h265->vps, nal, len);
-		h265->vps_len = len;
-		h265->have_vps = 1;
-	} else if (nal_type == 33 && len <= MAX_SPS_SIZE) {
-		/* SPS */
-		memcpy(h265->sps, nal, len);
-		h265->sps_len = len;
-		h265->have_sps = 1;
-	} else if (nal_type == 34 && len <= MAX_PPS_SIZE) {
-		/* PPS */
-		memcpy(h265->pps, nal, len);
-		h265->pps_len = len;
-		h265->have_pps = 1;
-	}
-}
-
-/*
- * Send VPS+SPS+PPS+IDR as a single access unit for H.265.
- * For mid-stream joins, the decoder needs all parameter sets before it can decode.
- */
-static int send_h265_idr_with_params(int track, struct h265_params *h265,
-                                     const uint8_t *idr, size_t idr_len,
-                                     uint32_t timestamp)
-{
-	if (!h265->have_vps || !h265->have_sps || !h265->have_pps) {
-		return -1;
-	}
-
-	/* Set the RTP timestamp for proper access unit timing */
-	int ts_ret = rtcSetTrackRtpTimestamp(track, timestamp);
-	if (ts_ret < 0) {
-		static int h265_ts_err_logged = 0;
-		if (h265_ts_err_logged < 5) {
-			syslog(LOG_WARNING, "webrtc_bridge: H.265 IDR rtcSetTrackRtpTimestamp failed "
-			       "(ret=%d) for track %d, ts=%u", ts_ret, track, timestamp);
-			h265_ts_err_logged++;
-		}
-	}
-
-	/* Build access unit: length+VPS + length+SPS + length+PPS + length+IDR */
-	size_t total = 4 + h265->vps_len + 4 + h265->sps_len +
-	               4 + h265->pps_len + 4 + idr_len;
-	uint8_t *buf = malloc(total);
-	if (!buf) return -1;
-
-	size_t pos = 0;
-
-	/* VPS with length prefix */
-	buf[pos++] = (h265->vps_len >> 24) & 0xFF;
-	buf[pos++] = (h265->vps_len >> 16) & 0xFF;
-	buf[pos++] = (h265->vps_len >> 8) & 0xFF;
-	buf[pos++] = h265->vps_len & 0xFF;
-	memcpy(buf + pos, h265->vps, h265->vps_len);
-	pos += h265->vps_len;
-
-	/* SPS with length prefix */
-	buf[pos++] = (h265->sps_len >> 24) & 0xFF;
-	buf[pos++] = (h265->sps_len >> 16) & 0xFF;
-	buf[pos++] = (h265->sps_len >> 8) & 0xFF;
-	buf[pos++] = h265->sps_len & 0xFF;
-	memcpy(buf + pos, h265->sps, h265->sps_len);
-	pos += h265->sps_len;
-
-	/* PPS with length prefix */
-	buf[pos++] = (h265->pps_len >> 24) & 0xFF;
-	buf[pos++] = (h265->pps_len >> 16) & 0xFF;
-	buf[pos++] = (h265->pps_len >> 8) & 0xFF;
-	buf[pos++] = h265->pps_len & 0xFF;
-	memcpy(buf + pos, h265->pps, h265->pps_len);
-	pos += h265->pps_len;
-
-	/* IDR with length prefix */
-	buf[pos++] = (idr_len >> 24) & 0xFF;
-	buf[pos++] = (idr_len >> 16) & 0xFF;
-	buf[pos++] = (idr_len >> 8) & 0xFF;
-	buf[pos++] = idr_len & 0xFF;
-	memcpy(buf + pos, idr, idr_len);
-	pos += idr_len;
-
-	int ret = rtcSendMessage(track, (const char *)buf, (int)total);
-	free(buf);
-	return ret;
-}
-
+/* Sent packets kept in case the browser asks for them again: enough for the
+ * largest frame, in libdatachannel's fragments of about 1220 bytes */
+#define NACK_HISTORY 2048
+_Static_assert(NACK_HISTORY > RTP_FRAME_MAX_SIZE / 1200,
+               "NACK_HISTORY is less than a frame");
 /* Viewer timeout: close viewers that haven't received packets for this long */
 #define VIEWER_TIMEOUT_SEC 30
 
@@ -486,21 +239,27 @@ struct webrtc_viewer {
 	int codec;                   /* rtcCodec enum value */
 	uint64_t packets_sent;
 	uint64_t bytes_sent;
-	uint64_t nals_sent;
 	volatile int ready;          /* Track is open and ready */
 	char *local_sdp;             /* Generated local SDP (answer) */
 	pthread_cond_t sdp_cond;     /* Signal when SDP is ready */
 	int sdp_ready;               /* Flag for SDP availability */
-	struct nal_reassembly nal;   /* NAL reassembly buffer */
-	struct h264_params h264;     /* SPS/PPS for mid-stream joins */
-	struct h265_params h265;     /* VPS/SPS/PPS for H.265 mid-stream joins */
-	int waiting_for_keyframe;    /* 1 = skip non-IDR until we see IDR */
-	uint32_t current_timestamp;  /* RTP timestamp for current frame */
-	uint32_t nal_timestamp;      /* Timestamp when NAL reassembly started */
+	int waiting_for_keyframe;    /* 1 = skip frames until a keyframe */
+	unsigned int session;        /* Tells apart the uses of this slot */
+	const void *owner;           /* Client that made the offer */
 	time_t last_packet_time;     /* Last time a packet was forwarded */
 };
 
 static struct webrtc_viewer viewers[MAX_VIEWERS];
+
+/*
+ * The frame being put together for each viewer. Only the capture thread
+ * (webrtc_bridge_forward_rtp) touches these, so closing a viewer can't free
+ * a buffer in use; it starts afresh when the slot's session changes.
+ */
+static struct {
+	struct rtp_frame frame;
+	unsigned int session;
+} assembly[MAX_VIEWERS];
 static pthread_mutex_t viewers_lock = PTHREAD_MUTEX_INITIALIZER;
 static int initialized = 0;
 
@@ -667,8 +426,11 @@ int webrtc_bridge_handle_offer(const char *sdp_offer,
                                uint32_t ssrc,
                                int codec,
                                char *sdp_answer,
-                               size_t answer_len)
+                               size_t answer_len,
+                               const void *owner)
 {
+	static unsigned int last_session;
+
 	if (!initialized) {
 		syslog(LOG_ERR, "webrtc_bridge: not initialized");
 		return WEBRTC_ERR_NOT_INIT;
@@ -701,6 +463,8 @@ int webrtc_bridge_handle_offer(const char *sdp_offer,
 	v->codec = codec;
 	v->local_sdp = NULL;
 	v->sdp_ready = 0;
+	v->owner = owner;
+	v->session = ++last_session;
 	v->waiting_for_keyframe = 1;  /* Wait for IDR before streaming */
 	v->last_packet_time = time(NULL);  /* Initialize activity timestamp */
 	pthread_cond_init(&v->sdp_cond, NULL);
@@ -877,7 +641,7 @@ int webrtc_bridge_handle_offer(const char *sdp_offer,
 		}
 
 		/* Enable NACK responder to handle retransmission requests from browser */
-		int nack_ret = rtcChainRtcpNackResponder(track, 512);
+		int nack_ret = rtcChainRtcpNackResponder(track, NACK_HISTORY);
 		if (nack_ret < 0) {
 			syslog(LOG_WARNING, "webrtc_bridge: failed to chain NACK responder (ret=%d)", nack_ret);
 		} else {
@@ -973,14 +737,16 @@ error_codec_unsupported:
 
 int webrtc_bridge_add_ice_candidate(int viewer_id,
                                     const char *candidate,
-                                    const char *mid)
+                                    const char *mid,
+                                    const void *owner)
 {
 	if (!initialized || viewer_id < 0 || viewer_id >= MAX_VIEWERS)
 		return -1;
 
 	pthread_mutex_lock(&viewers_lock);
 
-	if (!viewers[viewer_id].in_use || viewers[viewer_id].pc < 0) {
+	if (!viewers[viewer_id].in_use || viewers[viewer_id].pc < 0 ||
+	    viewers[viewer_id].owner != owner) {
 		pthread_mutex_unlock(&viewers_lock);
 		return -1;
 	}
@@ -996,6 +762,32 @@ int webrtc_bridge_add_ice_candidate(int viewer_id,
 	return 0;
 }
 
+/* Send the frame put together so far (if any) and start the next */
+static void send_frame(struct webrtc_viewer *v, int track,
+                       struct rtp_frame *frame)
+{
+	const uint8_t *data;
+	int can_start;
+	size_t len = rtp_frame_finish(frame, &data, &can_start);
+
+	if (!len)
+		return;
+
+	if (v->waiting_for_keyframe && !can_start)
+		return;
+	v->waiting_for_keyframe = 0;
+
+	if (rtcSetTrackRtpTimestamp(track, frame->timestamp) < 0) {
+		static int err_logged = 0;
+		if (err_logged < 10) {
+			syslog(LOG_WARNING, "webrtc_bridge: can't set the RTP "
+			       "timestamp for track %d", track);
+			err_logged++;
+		}
+	}
+	rtcSendMessage(track, (const char *)data, (int)len);
+}
+
 void webrtc_bridge_forward_rtp(const uint8_t *rtp_packet,
                                size_t len,
                                const struct flow *f,
@@ -1009,9 +801,12 @@ void webrtc_bridge_forward_rtp(const uint8_t *rtp_packet,
 	/* Quick lockless check - avoid any lock overhead if no viewers */
 	int any_viewers = 0;
 	for (int i = 0; i < MAX_VIEWERS; i++) {
-		if (viewers[i].in_use && viewers[i].ready && viewers[i].ssrc == ssrc) {
+		if (!viewers[i].in_use) {
+			/* Up to 2 MiB: don't keep it for a closed viewer */
+			if (assembly[i].frame.buf)
+				rtp_frame_free(&assembly[i].frame);
+		} else if (viewers[i].ready && viewers[i].ssrc == ssrc) {
 			any_viewers = 1;
-			break;
 		}
 	}
 
@@ -1057,318 +852,21 @@ void webrtc_bridge_forward_rtp(const uint8_t *rtp_packet,
 		if (track < 0)
 			continue;
 
-		int ret = -1;
-
-		if (v->codec == RTC_CODEC_H265) {
-			/*
-			 * H.265/HEVC RTP depacketization (RFC 7798)
-			 *
-			 * H.265 NAL unit header is 2 bytes:
-			 * - Byte 0: F(1) | Type(6) | LayerId_high(1)
-			 * - Byte 1: LayerId_low(5) | TID(3)
-			 *
-			 * NAL type is (byte0 >> 1) & 0x3F
-			 *
-			 * Types 0-47: Single NAL unit (0-31 VCL, 32-47 non-VCL)
-			 *   VPS=32, SPS=33, PPS=34 (parameter sets)
-			 *   IRAP frames: 16-21 (BLA, IDR, CRA)
-			 * Type 48 (AP): Aggregation Packet
-			 * Type 49 (FU): Fragmentation Unit
-			 */
-			if (payload_len < 2) continue;
-
-			uint8_t nal_type_h265 = (payload[0] >> 1) & 0x3F;
-
-			if (nal_type_h265 <= 47 && nal_type_h265 != 48 && nal_type_h265 != 49) {
-				/* Single NAL unit - forward directly */
-				int is_param_set = (nal_type_h265 >= 32 && nal_type_h265 <= 34);
-				int is_irap = (nal_type_h265 >= 16 && nal_type_h265 <= 21);
-
-				/* Always store VPS/SPS/PPS - never send them individually */
-				if (is_param_set) {
-					store_h265_parameter_set(&v->h265, payload, payload_len);
-					continue;
-				}
-
-				if (v->waiting_for_keyframe) {
-					if (is_irap) {
-						/* Got IRAP - send with bundled VPS+SPS+PPS */
-						v->waiting_for_keyframe = 0;
-						ret = send_h265_idr_with_params(track, &v->h265,
-						                                payload, payload_len,
-						                                rtp_timestamp);
-						if (ret >= 0) {
-							v->nals_sent += 4; /* VPS+SPS+PPS+IDR */
-						}
-					}
-					/* Skip non-IRAP VCL frames while waiting */
-					continue;
-				}
-
-				/* After first keyframe, bundle IRAP with params, send others directly */
-				if (is_irap) {
-					ret = send_h265_idr_with_params(track, &v->h265,
-					                                payload, payload_len,
-					                                rtp_timestamp);
-					if (ret >= 0) {
-						v->nals_sent += 4;
-					}
-				} else {
-					ret = send_nal_with_length(track, payload, payload_len,
-					                           rtp_timestamp, v->codec);
-					if (ret >= 0) {
-						v->nals_sent++;
-					}
-				}
-			} else if (nal_type_h265 == 48) {
-				/* Aggregation Packet (AP) */
-				const uint8_t *p = payload + 2; /* Skip 2-byte NAL header */
-				size_t remaining = payload_len - 2;
-
-				while (remaining >= 2) {
-					uint16_t nal_size = (p[0] << 8) | p[1];
-					p += 2;
-					remaining -= 2;
-
-					if (nal_size > remaining || nal_size < 2) break;
-
-					uint8_t inner_type = (p[0] >> 1) & 0x3F;
-					int is_param_set = (inner_type >= 32 && inner_type <= 34);
-					int is_irap = (inner_type >= 16 && inner_type <= 21);
-
-					/* Always store VPS/SPS/PPS - never send them individually */
-					if (is_param_set) {
-						store_h265_parameter_set(&v->h265, p, nal_size);
-						p += nal_size;
-						remaining -= nal_size;
-						continue;
-					}
-
-					if (v->waiting_for_keyframe) {
-						if (is_irap) {
-							/* Got IRAP - send with bundled VPS+SPS+PPS */
-							v->waiting_for_keyframe = 0;
-							ret = send_h265_idr_with_params(track, &v->h265,
-							                                p, nal_size,
-							                                rtp_timestamp);
-							if (ret >= 0) {
-								v->nals_sent += 4;
-							}
-						}
-						/* Skip non-IRAP while waiting */
-						p += nal_size;
-						remaining -= nal_size;
-						continue;
-					}
-
-					/* After first keyframe, bundle IRAP with params */
-					if (is_irap) {
-						ret = send_h265_idr_with_params(track, &v->h265,
-						                                p, nal_size,
-						                                rtp_timestamp);
-						if (ret >= 0) {
-							v->nals_sent += 4;
-						}
-					} else {
-						ret = send_nal_with_length(track, p, nal_size,
-						                           rtp_timestamp, v->codec);
-						if (ret >= 0) {
-							v->nals_sent++;
-						}
-					}
-
-					p += nal_size;
-					remaining -= nal_size;
-				}
-			} else if (nal_type_h265 == 49) {
-				/* Fragmentation Unit (FU) */
-				if (payload_len < 3) continue;
-
-				uint8_t fu_header = payload[2];
-				int start_bit = (fu_header >> 7) & 1;
-				int end_bit = (fu_header >> 6) & 1;
-				uint8_t fu_type = fu_header & 0x3F;
-				int is_param_set = (fu_type >= 32 && fu_type <= 34);
-				int is_irap = (fu_type >= 16 && fu_type <= 21);
-
-				if (start_bit) {
-					/* Reconstruct NAL header from PayloadHdr and FU header */
-					/* PayloadHdr byte 0: keep F bit and LayerId_high, insert fu_type */
-					v->nal.buffer[0] = (payload[0] & 0x81) | (fu_type << 1);
-					v->nal.buffer[1] = payload[1]; /* LayerId_low and TID */
-					v->nal.len = 2;
-					v->nal.in_progress = 1;
-					v->nal_timestamp = rtp_timestamp;
-				}
-
-				if (v->nal.in_progress) {
-					size_t frag_len = payload_len - 3;
-					if (v->nal.len + frag_len <= MAX_NAL_SIZE) {
-						memcpy(v->nal.buffer + v->nal.len, payload + 3, frag_len);
-						v->nal.len += frag_len;
-					}
-
-					if (end_bit) {
-						/* Always store VPS/SPS/PPS - never send individually */
-						if (is_param_set) {
-							store_h265_parameter_set(&v->h265, v->nal.buffer, v->nal.len);
-							v->nal.in_progress = 0;
-							v->nal.len = 0;
-							continue;
-						}
-
-						if (v->waiting_for_keyframe) {
-							if (is_irap) {
-								/* Got IRAP - send with bundled VPS+SPS+PPS */
-								v->waiting_for_keyframe = 0;
-								ret = send_h265_idr_with_params(track, &v->h265,
-								                                v->nal.buffer, v->nal.len,
-								                                v->nal_timestamp);
-								if (ret >= 0) {
-									v->nals_sent += 4; /* VPS+SPS+PPS+IDR */
-								}
-							}
-							/* Skip non-IRAP while waiting */
-							v->nal.in_progress = 0;
-							v->nal.len = 0;
-							continue;
-						}
-
-						/* After first keyframe, bundle IRAP with params */
-						if (is_irap) {
-							ret = send_h265_idr_with_params(track, &v->h265,
-							                                v->nal.buffer, v->nal.len,
-							                                v->nal_timestamp);
-							if (ret >= 0) {
-								v->nals_sent += 4;
-							}
-						} else {
-							ret = send_nal_with_length(track, v->nal.buffer, v->nal.len,
-							                           v->nal_timestamp, v->codec);
-							if (ret >= 0) {
-								v->nals_sent++;
-							}
-						}
-						v->nal.in_progress = 0;
-						v->nal.len = 0;
-					}
-				}
-			}
-		} else {
-			/*
-			 * H.264/AVC RTP depacketization (RFC 6184)
-			 */
-			uint8_t nal_type = payload[0] & 0x1F;
-
-			if (nal_type >= 1 && nal_type <= 23) {
-				/* Single NAL unit */
-				uint8_t inner_type = payload[0] & 0x1F;
-
-				if (inner_type == 7 || inner_type == 8) {
-					store_parameter_set(&v->h264, payload, payload_len);
-					continue;
-				}
-
-				if (v->waiting_for_keyframe) {
-					if (inner_type == 5) {
-						ret = send_idr_with_params(track, &v->h264, payload, payload_len, rtp_timestamp);
-						if (ret >= 0) {
-							v->waiting_for_keyframe = 0;
-							v->nals_sent++;
-						}
-					}
-				} else {
-					ret = send_nal_with_length(track, payload, payload_len,
-					                           rtp_timestamp, v->codec);
-					if (ret >= 0) {
-						v->nals_sent++;
-					}
-				}
-			} else if (nal_type == 28) {
-				/* FU-A fragmentation unit */
-				if (payload_len < 2) continue;
-
-				uint8_t fu_header = payload[1];
-				int start_bit = (fu_header >> 7) & 1;
-				int end_bit = (fu_header >> 6) & 1;
-				uint8_t nal_unit_type = fu_header & 0x1F;
-
-				if (start_bit) {
-					v->nal.nal_header = (payload[0] & 0xE0) | nal_unit_type;
-					v->nal.buffer[0] = v->nal.nal_header;
-					v->nal.len = 1;
-					v->nal.in_progress = 1;
-					v->nal_timestamp = rtp_timestamp;
-				}
-
-				if (v->nal.in_progress) {
-					size_t frag_len = payload_len - 2;
-					if (v->nal.len + frag_len <= MAX_NAL_SIZE) {
-						memcpy(v->nal.buffer + v->nal.len, payload + 2, frag_len);
-						v->nal.len += frag_len;
-					}
-
-					if (end_bit) {
-						if (nal_unit_type == 7 || nal_unit_type == 8) {
-							store_parameter_set(&v->h264, v->nal.buffer, v->nal.len);
-						} else if (v->waiting_for_keyframe) {
-							if (nal_unit_type == 5) {
-								ret = send_idr_with_params(track, &v->h264,
-								                           v->nal.buffer, v->nal.len,
-								                           v->nal_timestamp);
-								if (ret >= 0) {
-									v->waiting_for_keyframe = 0;
-									v->nals_sent++;
-								}
-							}
-						} else {
-							ret = send_nal_with_length(track, v->nal.buffer, v->nal.len,
-							                           v->nal_timestamp, v->codec);
-							if (ret >= 0) {
-								v->nals_sent++;
-							}
-						}
-						v->nal.in_progress = 0;
-						v->nal.len = 0;
-					}
-				}
-			} else if (nal_type == 24) {
-				/* STAP-A aggregation */
-				const uint8_t *p = payload + 1;
-				size_t remaining = payload_len - 1;
-
-				while (remaining >= 2) {
-					uint16_t nal_size = (p[0] << 8) | p[1];
-					p += 2;
-					remaining -= 2;
-
-					if (nal_size > remaining || nal_size == 0) break;
-
-					uint8_t inner_type = p[0] & 0x1F;
-
-					if (inner_type == 7 || inner_type == 8) {
-						store_parameter_set(&v->h264, p, nal_size);
-					} else if (v->waiting_for_keyframe) {
-						if (inner_type == 5) {
-							ret = send_idr_with_params(track, &v->h264, p, nal_size, rtp_timestamp);
-							if (ret >= 0) {
-								v->waiting_for_keyframe = 0;
-								v->nals_sent++;
-							}
-						}
-					} else {
-						ret = send_nal_with_length(track, p, nal_size,
-						                           rtp_timestamp, v->codec);
-						if (ret >= 0) {
-							v->nals_sent++;
-						}
-					}
-
-					p += nal_size;
-					remaining -= nal_size;
-				}
-			}
+		struct rtp_frame *frame = &assembly[i].frame;
+		if (assembly[i].session != v->session) {
+			assembly[i].session = v->session;
+			rtp_frame_reset(frame, v->codec == RTC_CODEC_H265);
 		}
+
+		/* The marker bit ends a frame; if that packet was lost, the
+		 * next frame's timestamp does */
+		if (frame->timestamp != rtp_timestamp) {
+			send_frame(v, track, frame);
+			frame->timestamp = rtp_timestamp;
+		}
+		rtp_frame_add(frame, payload, payload_len);
+		if (rtp_packet[1] & 0x80)
+			send_frame(v, track, frame);
 
 		v->packets_sent++;
 		v->bytes_sent += len;
@@ -1376,7 +874,7 @@ void webrtc_bridge_forward_rtp(const uint8_t *rtp_packet,
 	}
 }
 
-void webrtc_bridge_close_viewer(int viewer_id)
+void webrtc_bridge_close_viewer(int viewer_id, const void *owner)
 {
 	if (!initialized || viewer_id < 0 || viewer_id >= MAX_VIEWERS)
 		return;
@@ -1384,7 +882,7 @@ void webrtc_bridge_close_viewer(int viewer_id)
 	pthread_mutex_lock(&viewers_lock);
 
 	struct webrtc_viewer *v = &viewers[viewer_id];
-	if (!v->in_use) {
+	if (!v->in_use || v->owner != owner) {
 		pthread_mutex_unlock(&viewers_lock);
 		return;
 	}
@@ -1419,6 +917,13 @@ void webrtc_bridge_close_viewer(int viewer_id)
 		v->local_sdp = NULL;
 	}
 	pthread_cond_destroy(&v->sdp_cond);
+}
+
+void webrtc_bridge_close_owner(const void *owner)
+{
+	/* Closes only those that are the owner's */
+	for (int i = 0; i < MAX_VIEWERS; i++)
+		webrtc_bridge_close_viewer(i, owner);
 }
 
 int webrtc_bridge_has_viewers(const char *fkey, uint32_t ssrc)
@@ -1477,6 +982,7 @@ void webrtc_bridge_check_timeouts(void)
 
 	time_t now = time(NULL);
 	int timed_out[MAX_VIEWERS];
+	const void *owners[MAX_VIEWERS];
 	int num_timed_out = 0;
 
 	/* First pass: identify timed-out viewers while holding lock */
@@ -1486,6 +992,7 @@ void webrtc_bridge_check_timeouts(void)
 		if (v->in_use && v->ready) {
 			time_t idle_time = now - v->last_packet_time;
 			if (idle_time > VIEWER_TIMEOUT_SEC) {
+				owners[num_timed_out] = v->owner;
 				timed_out[num_timed_out++] = i;
 				syslog(LOG_INFO, "webrtc_bridge: viewer %d timed out "
 				       "(idle %ld sec)", i, (long)idle_time);
@@ -1496,7 +1003,7 @@ void webrtc_bridge_check_timeouts(void)
 
 	/* Second pass: close timed-out viewers without holding lock */
 	for (int i = 0; i < num_timed_out; i++) {
-		webrtc_bridge_close_viewer(timed_out[i]);
+		webrtc_bridge_close_viewer(timed_out[i], owners[i]);
 	}
 }
 
@@ -1518,8 +1025,10 @@ int webrtc_bridge_handle_offer(const char *sdp_offer,
                                uint32_t ssrc,
                                int codec,
                                char *sdp_answer,
-                               size_t answer_len)
+                               size_t answer_len,
+                               const void *owner)
 {
+	(void)owner;
 	(void)sdp_offer;
 	(void)fkey;
 	(void)ssrc;
@@ -1531,8 +1040,10 @@ int webrtc_bridge_handle_offer(const char *sdp_offer,
 
 int webrtc_bridge_add_ice_candidate(int viewer_id,
                                     const char *candidate,
-                                    const char *mid)
+                                    const char *mid,
+                                    const void *owner)
 {
+	(void)owner;
 	(void)viewer_id;
 	(void)candidate;
 	(void)mid;
@@ -1550,9 +1061,10 @@ void webrtc_bridge_forward_rtp(const uint8_t *rtp_packet,
 	(void)ssrc;
 }
 
-void webrtc_bridge_close_viewer(int viewer_id)
+void webrtc_bridge_close_viewer(int viewer_id, const void *owner)
 {
 	(void)viewer_id;
+	(void)owner;
 }
 
 int webrtc_bridge_has_viewers(const char *fkey, uint32_t ssrc)
