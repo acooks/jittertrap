@@ -73,6 +73,15 @@ static void test_loss(void)
 	packet(4600, 90000, 0);
 	packet(4601, 90000, 0);
 	assert(metrics().seq_loss == 4499);
+	begin(); /* ...with every packet twice */
+	packet(100, 0, 0);
+	packet(100, 0, 0);
+	arrival.tv_sec += 1;
+	packet(4600, 90000, 0);
+	packet(4600, 90000, 0);
+	packet(4601, 90000, 0);
+	packet(4601, 90000, 0);
+	assert(metrics().seq_loss == 4499);
 	begin();
 	packet(100, 0, 0);
 	arrival.tv_sec += 1;

@@ -297,8 +297,11 @@ static void update_loss(struct rtp_stream_entry *entry,
 	if (abs(ahead) > MAX_SEQ_JUMP) {
 		int step = (int16_t)(seq - entry->jump_seq);
 
+		if (entry->jumped && step == 0)
+			return; /* a duplicate */
+
 		/* Go on from here if the next one is near; else it's a stray */
-		if (!entry->jumped || step == 0 || abs(step) > SEQ_NEAR) {
+		if (!entry->jumped || abs(step) > SEQ_NEAR) {
 			entry->jumped = ahead > 0 && is_outage(entry, info, arrival)
 			                    ? JUMP_OUTAGE
 			                    : JUMP_RESTART;
