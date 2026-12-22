@@ -40,6 +40,14 @@
 #define MCAST_MIN_LIFETIME_MS 10000
 #define MCAST_MAX_LIFETIME_MS 3600000
 
+/* A group whose last subscription ran out is kept this long without a sender, to
+ * tell why the stream stopped */
+#define MCAST_RAN_OUT_KEEP_MS 600000
+
+/* A querier that asked before, and didn't tell how often, isn't missed until
+ * after this long: some ask only every 5 minutes */
+#define MCAST_QUERIER_MISSED_MS 360000
+
 /* Answers can be this much later than asked for, on their way */
 #define MCAST_ANSWER_GRACE_MS 2000
 
@@ -64,6 +72,7 @@ struct mcast_sender {
 	uint64_t packets;
 	uint64_t bytes;
 	uint64_t recent_bytes; /* The older, the less they count */
+	uint8_t weight; /* See mcast_table_expire */
 	uint64_t last_packet;
 };
 
@@ -78,7 +87,8 @@ struct mcast_group {
 	unsigned int num_senders;
 	uint64_t packets; /* of all senders, forgotten ones too */
 	uint64_t bytes;
-	uint64_t recent_bytes; /* as in a sender */
+	uint64_t recent_bytes; /* as in a sender, as is this: */
+	uint8_t weight;
 	struct mcast_group *next; /* in the same hash bucket */
 };
 
@@ -107,7 +117,10 @@ void mcast_table_igmp(struct mcast_table *t, struct in_addr src,
 void mcast_table_data(struct mcast_table *t, struct in_addr src,
                       struct in_addr group, uint32_t bytes, uint64_t now);
 
-/* Forget what has expired. Call it regularly, and before reading. */
+/* Forget what has expired. Call it regularly, and before reading. It also sets
+ * the weights, to compare groups or senders by recent traffic: one more is about
+ * twice as much. They change only when the traffic clearly does, so that similar
+ * ones don't take turns. 0: none. */
 void mcast_table_expire(struct mcast_table *t, uint64_t now);
 
 /* Every group, in no order: start with NULL. NULL after the last one. */
@@ -144,6 +157,7 @@ struct mcast_querier_problems {
 	int rare;      /* Subscriptions run out between queries, or if a single
 	                * query or answer is lost */
 	uint64_t gap_ms; /* Between queries, if rare */
+	uint64_t lifetime_ms; /* Of a subscription, by what the queriers tell */
 };
 void mcast_table_querier_problems(const struct mcast_table *t, uint64_t now,
                                   struct mcast_querier_problems *p);

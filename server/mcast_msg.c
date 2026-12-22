@@ -37,17 +37,10 @@ static int by_addr(const void *a, const void *b)
 	return x < y ? -1 : x > y;
 }
 
-/* How a group or sender compares with others that may not all fit. Only about
- * how much it sends, or similar ones would take turns each second. */
-static int weight(uint64_t recent_bytes)
-{
-	return recent_bytes ? 64 - __builtin_clzll(recent_bytes) : 0;
-}
-
 static int by_weight(const void *a, const void *b)
 {
-	int x = weight((*(const struct mcast_group *const *)a)->recent_bytes);
-	int y = weight((*(const struct mcast_group *const *)b)->recent_bytes);
+	int x = (*(const struct mcast_group *const *)a)->weight;
+	int y = (*(const struct mcast_group *const *)b)->weight;
 
 	return x != y ? y - x : by_addr(a, b);
 }
@@ -56,7 +49,7 @@ static int senders_by_weight(const void *a, const void *b)
 {
 	const struct mcast_sender *x = *(const struct mcast_sender *const *)a;
 	const struct mcast_sender *y = *(const struct mcast_sender *const *)b;
-	int more = weight(y->recent_bytes) - weight(x->recent_bytes);
+	int more = y->weight - x->weight;
 
 	if (more)
 		return more;
@@ -179,7 +172,22 @@ static void fill_group(struct jt_mcast_group *out, const struct mcast_table *t,
 	out->bytes = (int64_t)g->bytes;
 }
 
-/* Those of its members and senders there is a place for */
+/* Those members there is a place for, first those that didn't answer */
+static void fill_members(struct jt_msg_mcast *m, const struct mcast_table *t,
+                         int places, const struct mcast_group *g, uint64_t now)
+{
+	for (int overdue = 1; overdue >= 0; overdue--) {
+		for (unsigned int i = 0; i < g->num_members && places; i++) {
+			const struct mcast_member *member = &g->members[i];
+
+			if (mcast_member_is_overdue(t, member, now) != overdue)
+				continue;
+			fill_member(&m->members[m->num_members++], t, member, now);
+			places--;
+		}
+	}
+}
+
 static void fill_group_lists(struct jt_msg_mcast *m,
                              const struct mcast_table *t,
                              const struct jt_mcast_group *out,
@@ -187,9 +195,7 @@ static void fill_group_lists(struct jt_msg_mcast *m,
 {
 	const struct mcast_sender *senders[MCAST_MAX_SENDERS];
 
-	for (int i = 0; i < out->num_members; i++)
-		fill_member(&m->members[m->num_members++], t,
-		            &g->members[i], now);
+	fill_members(m, t, out->num_members, g, now);
 	for (unsigned int i = 0; i < g->num_senders; i++)
 		senders[i] = &g->senders[i];
 	qsort(senders, g->num_senders, sizeof(senders[0]), senders_by_weight);
@@ -266,7 +272,7 @@ void mcast_msg_fill(struct jt_msg_mcast *m, const struct mcast_table *t,
 	m->no_querier = problems.none;
 	m->several_queriers = problems.several;
 	m->rare_gap_s = (int)(problems.gap_ms / 1000);
-	m->lifetime_s = (int)(mcast_table_membership_ms(t) / 1000);
+	m->lifetime_s = (int)(problems.lifetime_ms / 1000);
 
 	queriers = mcast_table_queriers(t, &n);
 	m->num_queriers = min((int)n, JT_MCAST_MAX_QUERIERS);

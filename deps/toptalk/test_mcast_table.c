@@ -93,7 +93,7 @@ static void test_v2(void)
 	mcast_table_expire(t, 100 * SEC + DEFAULT_MEMBERSHIP - 1);
 	assert(member(G, A));
 	mcast_table_expire(t, 100 * SEC + DEFAULT_MEMBERSHIP);
-	assert(mcast_table_num_groups(t) == 0);
+	assert(!member(G, A));
 }
 
 static void test_v3(void)
@@ -352,6 +352,7 @@ static void test_limits(void)
 	assert(mcast_table_is_incomplete(t, 200 * SEC));
 	assert(!mcast_table_is_incomplete(t, 300 * SEC));
 	mcast_table_expire(t, 1000 * SEC);
+	mcast_table_expire(t, 1600 * SEC);
 	assert(mcast_table_num_groups(t) == 0 && !mcast_table_next(t, NULL));
 }
 
@@ -405,6 +406,54 @@ static void test_ran_out(void)
 	assert(!member(G, B) && !ran_out());
 }
 
+/* The group stays for a while without a sender too, unless there's no room */
+static void test_ended_groups(void)
+{
+	char group[INET_ADDRSTRLEN];
+
+	old(B, IGMP_REPORT, 2, G, 1 * SEC);
+	mcast_table_expire(t, 300 * SEC);
+	assert(ran_out() == 300 * SEC);
+	mcast_table_expire(t, 899 * SEC);
+	assert(ran_out());
+	for (int i = 0; i < MCAST_MAX_GROUPS; i++) {
+		snprintf(group, sizeof(group), "239.2.%d.%d", i >> 8, i & 255);
+		mcast_table_data(t, ip(A), ip(group), 100, 899 * SEC);
+	}
+	assert(!mcast_table_find(t, ip(G)) && mcast_table_find(t, ip(group)));
+	assert(!mcast_table_is_incomplete(t, 899 * SEC));
+}
+
+static void test_ended_group_is_forgotten(void)
+{
+	old(B, IGMP_REPORT, 2, G, 1 * SEC);
+	mcast_table_expire(t, 300 * SEC);
+	mcast_table_expire(t, 900 * SEC);
+	assert(!mcast_table_find(t, ip(G)));
+}
+
+static int weight_after(uint32_t bytes, uint64_t now)
+{
+	mcast_table_data(t, ip(A), ip(G), bytes, now);
+	mcast_table_expire(t, now);
+	return mcast_table_find(t, ip(G))->weight;
+}
+
+/* Around a power of 2, it stays the same */
+static void test_weight(void)
+{
+	int w = weight_after(1040000, 100);
+
+	assert(w == 20);
+	assert(weight_after(15000, 200) == w);  /* 1055000 */
+	assert(weight_after(945000, 300) == 21); /* 2000000 */
+	mcast_table_expire(t, 2 * SEC + 300);  /* a quarter less */
+	assert(mcast_table_find(t, ip(G))->weight == 21);
+	mcast_table_data(t, ip(A), ip(G), 1, 29 * SEC);
+	mcast_table_expire(t, 30 * SEC);
+	assert(mcast_table_find(t, ip(G))->weight < 18);
+}
+
 static struct mcast_querier_problems problems(uint64_t now)
 {
 	struct mcast_querier_problems p;
@@ -422,8 +471,14 @@ static void test_no_querier(void)
 	old(B, IGMP_REPORT, 2, G, 100 * SEC);
 	assert(!problems(135 * SEC).none);
 	assert(problems(136 * SEC).none);
-	ask_v2(A, 137 * SEC);
-	assert(!problems(138 * SEC).none);
+	/* Also after the subscriptions ran out */
+	assert(problems(400 * SEC).none);
+	ask_v2(A, 401 * SEC);
+	assert(!problems(402 * SEC).none);
+	/* It may be one that asks rarely */
+	old(B, IGMP_REPORT, 2, G, 600 * SEC);
+	assert(!problems(700 * SEC).none);
+	assert(problems(762 * SEC).none);
 }
 
 static void test_rare_queries(void)
@@ -439,8 +494,7 @@ static void test_rare_queries(void)
 	/* It seems gone, but it's known to be slow. Until it is gone. */
 	old(B, IGMP_REPORT, 2, G, 870 * SEC);
 	assert(problems(870 * SEC).rare && !problems(870 * SEC).none);
-	old(B, IGMP_REPORT, 2, G, 1210 * SEC);
-	assert(!problems(1210 * SEC).rare && problems(1210 * SEC).none);
+	assert(!problems(1212 * SEC).rare && problems(1212 * SEC).none);
 }
 
 static void test_usual_queries(void)
@@ -458,6 +512,11 @@ static void test_usual_queries(void)
 		ask(A, 3, "0.0.0.0", 10000, 2, 600, slow[i] * SEC);
 		assert(!problems((slow[i] + 1) * SEC).rare);
 	}
+	/* Longer than subscriptions are kept here */
+	for (int i = 0; i < 3; i++) {
+		ask(A, 3, "0.0.0.0", 10000, 7, 600, (3000 + 600 * i) * SEC);
+		assert(!problems((3001 + 600 * i) * SEC).rare);
+	}
 }
 
 static void test_several_queriers(void)
@@ -471,7 +530,31 @@ static void test_several_queriers(void)
 	/* The other goes on */
 	ask_v2(B, 251 * SEC);
 	ask_v2(B, 376 * SEC);
-	assert(problems(377 * SEC).several);
+	ask_v2(A, 380 * SEC);
+	assert(problems(381 * SEC).several);
+}
+
+/* As above, but the one in charge is gone, and the other takes over */
+static void test_failover(void)
+{
+	ask_v2(A, 1 * SEC);
+	ask_v2(A, 61 * SEC);
+	for (int i = 0; i < 3; i++) {
+		ask_v2(B, (181 + 60 * i) * SEC);
+		assert(!problems((182 + 60 * i) * SEC).several);
+	}
+}
+
+/* Each query seen twice */
+static void test_several_on_a_bridge(void)
+{
+	for (int i = 0; i < 4; i++) {
+		ask_v2(B, (1 + 125 * i) * SEC);
+		ask_v2(B, (1 + 125 * i) * SEC + 3);
+		ask_v2(A, (5 + 125 * i) * SEC);
+		ask_v2(A, (5 + 125 * i) * SEC + 3);
+		assert(problems((6 + 125 * i) * SEC).several == (i > 0));
+	}
 }
 
 int main(void)
@@ -483,7 +566,9 @@ int main(void)
 	                          test_left_out, test_limits, test_overdue,
 	                          test_ran_out, test_no_querier,
 	                          test_rare_queries, test_usual_queries,
-	                          test_several_queriers };
+	                          test_several_queriers, test_failover,
+	                          test_several_on_a_bridge, test_ended_groups,
+	                          test_ended_group_is_forgotten, test_weight };
 
 	for (unsigned int i = 0; i < sizeof(tests) / sizeof(tests[0]); i++) {
 		t = mcast_table_new(0);

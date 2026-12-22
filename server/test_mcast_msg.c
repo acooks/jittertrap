@@ -80,6 +80,7 @@ static void test_full(void)
 		for (uint32_t h = 0; h < (g < 2 ? 100 : 1); h++)
 			join(t, 0x0A000001 + h, 0xEF000000 + g);
 	}
+	mcast_table_expire(t, 1000);
 	mcast_msg_fill(&m, t, 1000);
 	assert(m.total_groups == 300 && m.num_groups == JT_MCAST_MAX_GROUPS);
 	assert(m.num_members == JT_MCAST_MAX_MEMBERS);
@@ -93,6 +94,7 @@ static void test_full(void)
 
 	/* One with traffic is there, wherever its address is */
 	mcast_table_data(t, ip(0x0A000001), ip(0xEFFFFFFF), 100, 1000);
+	mcast_table_expire(t, 1000);
 	mcast_msg_fill(&m, t, 1000);
 	assert(m.total_groups == 301 && m.num_groups == JT_MCAST_MAX_GROUPS);
 	assert(!strcmp(m.groups[m.num_groups - 1].addr, "239.255.255.255"));
@@ -105,6 +107,7 @@ static void test_full(void)
 		join(t, 0x0A000001 + h, 0xEF000002);
 	}
 	join(t, 0x0A000001, 0xEF000003);
+	mcast_table_expire(t, 1000);
 	mcast_msg_fill(&m, t, 1000);
 	assert(m.groups[2].num_members == 1);
 	assert(m.groups[0].num_members >= (JT_MCAST_MAX_MEMBERS - 1) / 2);
@@ -126,6 +129,7 @@ static void test_choice(void)
 		mcast_table_data(t, ip(0x0A000002), ip(0xEF000000 + g), 100 + g, 1000);
 		join(t, 0x0A000001, 0xEF010000 + g);
 	}
+	mcast_table_expire(t, 1000);
 	mcast_msg_fill(&m, t, 1000);
 	assert(m.total_groups == 400 && m.num_groups == JT_MCAST_MAX_GROUPS);
 	for (int i = 0; i < m.num_groups; i++)
@@ -149,12 +153,14 @@ static void test_unwanted(void)
 	mcast_table_igmp(t, ip(0x0A000008), &msg, 1000);
 	mcast_table_data(t, ip(0x0A000002), ip(0xE8010101), 100, 1000);
 	mcast_table_data(t, ip(0x0A000003), ip(0xE8010101), 100, 1000);
+	mcast_table_expire(t, 1000);
 	mcast_msg_fill(&m, t, 1000);
 	assert(m.num_senders == 2);
 	for (int i = 0; i < 2; i++)
 		assert(m.senders[i].unwanted == !strcmp(m.senders[i].addr, "10.0.0.3"));
 
 	join(t, 0x0A000009, 0xE8010101); /* wants any */
+	mcast_table_expire(t, 1000);
 	mcast_msg_fill(&m, t, 1000);
 	assert(!m.senders[0].unwanted && !m.senders[1].unwanted);
 	mcast_table_free(t);
@@ -175,6 +181,7 @@ static void test_recent(void)
 	mcast_table_data(t, ip(0x0A000002), ip(0xEF00FFFF), 100000, 25000);
 	/* Its second sender sends most */
 	mcast_table_data(t, ip(0x0A000003), ip(0xEF00FFFF), 200000, 25000);
+	mcast_table_expire(t, 25000);
 	mcast_msg_fill(&m, t, 25000);
 	assert(m.total_groups == 201 && m.num_groups < 200);
 	assert(!strcmp(m.groups[m.num_groups - 1].addr, last));
@@ -183,8 +190,41 @@ static void test_recent(void)
 	mcast_table_free(t);
 }
 
+/* The one that didn't answer is there, if not all members are */
+static void test_overdue_first(void)
+{
+	struct mcast_table *t = mcast_table_new(500);
+	struct igmp_msg query = { .kind = IGMP_QUERY, .version = 3,
+	                          .max_resp_ms = 1000 };
+	uint8_t record[] = { IGMP_IS_EXCLUDE, 0, 0, 0, 239, 0, 0, 0 };
+
+	for (int asked = 0; asked < 2; asked++) {
+		for (int g = 0; g < 100; g++) {
+			for (int h = 0; h < 20; h++) {
+				struct igmp_msg msg = { .kind = IGMP_REPORT,
+				                        .version = 3,
+				                        .records = record,
+				                        .num_records = 1 };
+
+				record[7] = (uint8_t)g;
+				if (!asked || g != 50 || h != 15)
+					mcast_table_igmp(t, ip(0x0A000001 + h), &msg,
+					                 1000 + 2000 * asked);
+			}
+		}
+		mcast_table_igmp(t, ip(0x0A0000FF), &query, 2000);
+	}
+	mcast_msg_fill(&m, t, 9000);
+	for (int i = 0, first = 0; i < 100; first += m.groups[i++].num_members) {
+		assert(m.groups[i].overdue == (i == 50));
+		assert(m.members[first].overdue == (i == 50));
+	}
+	mcast_table_free(t);
+}
+
 int main(void)
 {
+	test_overdue_first();
 	test_one();
 	test_choice();
 	test_unwanted();

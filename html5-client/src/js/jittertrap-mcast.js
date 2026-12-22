@@ -48,7 +48,7 @@
 
   /* What can make subscriptions run out, for all groups */
   const formatQuerierProblems = (p) => [
-    ...(p.no_querier ? ['No router or switch asks who is subscribed. Where switches snoop IGMP, ' +
+    ...(p.no_querier ? ['No router or switch was seen asking who is subscribed. Where switches snoop IGMP, ' +
       'subscriptions run out after a few minutes, and streams stop.'] : []),
     ...(p.several_queriers ? ['Several queriers go on asking. Only one should: ' +
       'they may not hear each other.'] : []),

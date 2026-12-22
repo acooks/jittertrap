@@ -20,6 +20,7 @@ struct general_query {
 struct mcast_table {
 	struct mcast_group *buckets[NUM_BUCKETS];
 	unsigned int num_groups;
+	unsigned int num_ended; /* of them, as of the last mcast_table_expire */
 	struct mcast_querier queriers[MCAST_MAX_QUERIERS];
 	unsigned int num_queriers;
 	struct general_query queries[NUM_QUERIES]; /* by any querier, last first */
@@ -92,6 +93,27 @@ static void no_room(struct mcast_table *t, uint64_t now)
 	t->incomplete_until = now + mcast_table_membership_ms(t);
 }
 
+/* Those that are kept only to tell that their subscriptions ran out */
+static void drop_ended_groups(struct mcast_table *t)
+{
+	t->num_ended = 0;
+	for (int i = 0; i < NUM_BUCKETS; i++) {
+		struct mcast_group **link = &t->buckets[i];
+
+		while (*link) {
+			struct mcast_group *g = *link;
+
+			if (g->num_members || g->num_senders) {
+				link = &g->next;
+				continue;
+			}
+			*link = g->next;
+			free_group(g);
+			t->num_groups--;
+		}
+	}
+}
+
 static struct mcast_group *get_group(struct mcast_table *t,
                                      struct in_addr group, uint64_t now)
 {
@@ -100,6 +122,8 @@ static struct mcast_group *get_group(struct mcast_table *t,
 
 	if (g)
 		return g;
+	if (t->num_groups >= MCAST_MAX_GROUPS && t->num_ended)
+		drop_ended_groups(t);
 	if (t->num_groups < MCAST_MAX_GROUPS)
 		g = calloc(1, sizeof(*g));
 	if (!g) {
@@ -370,11 +394,16 @@ static void group_query(struct mcast_table *t, const struct igmp_msg *msg,
 	}
 }
 
+/* Seen twice, as on a bridge, or from two queriers at once */
+static int is_same_query(uint64_t last, uint64_t now)
+{
+	return last && now - last < 1000;
+}
+
 static void general_query(struct mcast_table *t, uint64_t max_resp_ms,
                           uint64_t now)
 {
-	/* Seen twice, as on a bridge, or from two queriers at once */
-	if (t->queries[0].time && now - t->queries[0].time < 1000)
+	if (is_same_query(t->queries[0].time, now))
 		return;
 	memmove(&t->queries[1], &t->queries[0],
 	        (NUM_QUERIES - 1) * sizeof(t->queries[0]));
@@ -396,8 +425,10 @@ static void query(struct mcast_table *t, struct in_addr src,
 	/* One about a group asks for an answer sooner than general ones do */
 	if (!msg->group.s_addr) {
 		q->max_resp_ms = msg->max_resp_ms;
-		q->prev_query = q->last_query;
-		q->last_query = now;
+		if (!is_same_query(q->last_query, now)) {
+			q->prev_query = q->last_query;
+			q->last_query = now;
+		}
 		general_query(t, max_resp_ms_of(q), now);
 	}
 	/* As long as another router would wait before taking over */
@@ -499,12 +530,27 @@ static uint64_t fade(uint64_t bytes, uint64_t seconds)
 	return bytes;
 }
 
+static uint8_t new_weight(uint8_t old, uint64_t bytes)
+{
+	uint64_t from = old ? 1ULL << (old - 1) : 0;
+
+	/* It was from this to twice as much. A bit out of that is still fine. */
+	if (old && old < 60 && bytes >= from - from / 4 &&
+	    bytes < 2 * from + from / 2)
+		return old;
+	return bytes ? (uint8_t)(64 - __builtin_clzll(bytes)) : 0;
+}
+
 static void fade_group(struct mcast_group *g, uint64_t seconds)
 {
 	g->recent_bytes = fade(g->recent_bytes, seconds);
-	for (unsigned int i = 0; i < g->num_senders; i++)
-		g->senders[i].recent_bytes =
-		    fade(g->senders[i].recent_bytes, seconds);
+	g->weight = new_weight(g->weight, g->recent_bytes);
+	for (unsigned int i = 0; i < g->num_senders; i++) {
+		struct mcast_sender *s = &g->senders[i];
+
+		s->recent_bytes = fade(s->recent_bytes, seconds);
+		s->weight = new_weight(s->weight, s->recent_bytes);
+	}
 }
 
 void mcast_table_expire(struct mcast_table *t, uint64_t now)
@@ -512,6 +558,7 @@ void mcast_table_expire(struct mcast_table *t, uint64_t now)
 	uint64_t seconds = (now - t->faded) / 1000;
 
 	t->faded += seconds * 1000;
+	t->num_ended = 0;
 	for (int i = 0; i < NUM_BUCKETS; i++) {
 		struct mcast_group **link = &t->buckets[i];
 
@@ -523,7 +570,11 @@ void mcast_table_expire(struct mcast_table *t, uint64_t now)
 			/* Those left out would have expired too */
 			if (!mcast_table_is_incomplete(t, now))
 				g->members_left_out = 0;
-			if (g->num_members || g->num_senders) {
+			if (g->num_members || g->num_senders ||
+			    (g->ran_out &&
+			     now - g->ran_out < MCAST_RAN_OUT_KEEP_MS)) {
+				t->num_ended += !g->num_members &&
+				                !g->num_senders;
 				link = &g->next;
 				continue;
 			}
@@ -584,7 +635,8 @@ const struct mcast_querier *mcast_table_querier(const struct mcast_table *t)
 	return lowest;
 }
 
-uint64_t mcast_table_membership_ms(const struct mcast_table *t)
+/* As the queriers tell it, however long */
+static uint64_t told_membership_ms(const struct mcast_table *t)
 {
 	uint64_t longest = 0;
 
@@ -598,7 +650,12 @@ uint64_t mcast_table_membership_ms(const struct mcast_table *t)
 		if (ms > longest)
 			longest = ms;
 	}
-	return limit_lifetime(longest);
+	return longest;
+}
+
+uint64_t mcast_table_membership_ms(const struct mcast_table *t)
+{
+	return limit_lifetime(told_membership_ms(t));
 }
 
 int mcast_member_is_presumed(const struct mcast_member *m, uint64_t now)
@@ -627,7 +684,8 @@ int mcast_member_is_overdue(const struct mcast_table *t,
 /* Switches always pass on 224.0.0.x, subscribed or not */
 static int needs_querier(const struct mcast_group *g)
 {
-	return g->num_members && ntohl(g->addr.s_addr) >> 8 != 0xE00000;
+	return (g->num_members || g->ran_out) &&
+	       ntohl(g->addr.s_addr) >> 8 != 0xE00000;
 }
 
 /* The shorter of the last two times between queries, as one may have been
@@ -643,8 +701,8 @@ static uint64_t query_gap_ms(const struct mcast_table *t)
 	return a < b ? a : b;
 }
 
-/* Two that both go on asking. When one takes over from another, that one's
- * last query is from before. */
+/* Two that both go on asking, in turn. When one takes over from another, that
+ * one's last query is from before. */
 static int several_ask(const struct mcast_table *t)
 {
 	const struct mcast_querier *in_charge = mcast_table_querier(t);
@@ -654,6 +712,7 @@ static int several_ask(const struct mcast_table *t)
 
 		if (q != in_charge && q->addr.s_addr && q->prev_query &&
 		    in_charge->prev_query &&
+		    in_charge->last_query > q->prev_query &&
 		    q->last_query >
 		        in_charge->prev_query + MCAST_DEFAULT_MAX_RESP_MS)
 			return 1;
@@ -665,19 +724,27 @@ void mcast_table_querier_problems(const struct mcast_table *t, uint64_t now,
                                   struct mcast_querier_problems *p)
 {
 	uint64_t gap = query_gap_ms(t);
-	uint64_t wait = 1000ULL * MCAST_DEFAULT_INTERVAL_SEC +
-	                MCAST_DEFAULT_MAX_RESP_MS;
+	uint64_t last = t->queries[0].time;
+	uint64_t wait;
 	const struct mcast_group *g = NULL;
 
 	memset(p, 0, sizeof(*p));
 	p->several = several_ask(t);
+	p->lifetime_ms = told_membership_ms(t);
+	if (!last)
+		wait = 1000ULL * MCAST_DEFAULT_INTERVAL_SEC +
+		       MCAST_DEFAULT_MAX_RESP_MS;
+	else if (gap)
+		wait = 2 * gap + MCAST_DEFAULT_MAX_RESP_MS;
+	else
+		wait = MCAST_QUERIER_MISSED_MS;
 	/* If it asks rarely, it may seem gone before it asks again */
 	if (gap * robustness_of(mcast_table_querier(t)) >
-	        mcast_table_membership_ms(t) &&
-	    now - t->queries[0].time <= 2 * gap) {
+	        p->lifetime_ms &&
+	    now - last <= wait) {
 		p->rare = 1;
 		p->gap_ms = gap;
-	} else if (!t->num_queriers && now - t->since > wait) {
+	} else if (!t->num_queriers && now - (last ? last : t->since) > wait) {
 		while (!p->none && (g = mcast_table_next(t, g)))
 			p->none = needs_querier(g);
 	}
