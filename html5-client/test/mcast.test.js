@@ -9,44 +9,124 @@ const vm = require('vm');
 const file = path.join(__dirname, '../src/js/jittertrap-mcast.js');
 const ctx = vm.createContext({ JT: {}, $: () => ({ ready() {} }), document: {} });
 vm.runInContext(fs.readFileSync(file, 'utf8'), ctx, { filename: file });
-const { formatTime, formatHosts, formatSources, formatQueriers, createModel } = ctx.JT.mcast.internals;
+const { formatTime, formatHosts, formatPacketRate, formatSources, formatQueriers,
+        createModel, createChooser, layout, thickness } = ctx.JT.mcast.internals;
 
 const message = (time_ms, bytes, senders, since_ms = 500) => ({
   capturing: true, queriers: [], time_ms, since_ms,
-  groups: [{ addr: '239.1.1.1', bytes, total_senders: senders.length, senders, members: [] }],
+  groups: [{ addr: '239.1.1.1', bytes, packets: bytes / 100, total_senders: senders.length, senders, members: [] }],
 });
-const sender = (addr, bytes) => ({ addr, bytes, packets: 1, idle_s: 0 });
+const sender = (addr, bytes) => ({ addr, bytes, packets: bytes / 100, idle_s: 0 });
 
 test('rates are from the last two messages', () => {
   const model = createModel();
   assert.strictEqual(model(message(1000, 5000, [sender('a', 5000)])).groups[0].bps, null);
   /* The group's includes senders that aren't in the message */
-  const g = model(message(2000, 255000, [sender('a', 130000), sender('b', 999)])).groups[0];
+  const g = model(message(3000, 505000, [sender('a', 255000), sender('b', 900)])).groups[0];
   assert.strictEqual(g.bps, 2e6);
+  assert.strictEqual(g.pps, 2500);
   assert.strictEqual(g.senders[0].bps, 1e6);
+  assert.strictEqual(g.senders[0].pps, 1250);
   assert.strictEqual(g.senders[1].bps, null); /* new: nothing to compare with */
 });
 
-test('no rate from a count that starts again, or without senders', () => {
+test('no rate from a count that starts again, or across captures', () => {
   const model = createModel();
   model(message(1000, 5000, [sender('a', 5000)]));
   const g = model(message(2000, 100, [sender('a', 100)])).groups[0];
   assert.strictEqual(g.bps, null);
-  assert.strictEqual(g.senders[0].bps, null);
-  assert.strictEqual(model(message(3000, 100, [])).groups[0].bps, null);
+  assert.strictEqual(g.senders[0].pps, null);
+  assert.strictEqual(model(message(3000, 9000, [sender('a', 9000)], 2500)).groups[0].bps, null);
 });
 
-test('no rate across captures', () => {
-  const model = createModel();
-  model(message(1000, 5000, [sender('a', 5000)]));
-  assert.strictEqual(model(message(2000, 9000, [sender('a', 9000)], 1500)).groups[0].bps, null);
+const group = (addr, bps, senders = ['10.0.0.1'], total_members = 1) => ({
+  addr, bps, total_members, total_senders: senders.length, members: [],
+  senders: senders.map((s) => ({ addr: s, bps: bps / senders.length, bytes: 100, unwanted: !total_members })),
+});
+const addrs = (groups) => groups.map((g) => g.addr).join(' ');
+
+test('problems and the busiest are drawn, and stay while rates vary a bit', () => {
+  const choose = createChooser();
+  const all = (b, c) => [group('a', 10), group('b', b), group('c', c), group('d', 5, [])];
+  assert.strictEqual(addrs(choose(all(100, 90), 2)), 'b d');
+  assert.strictEqual(addrs(choose(all(100, 150), 2)), 'b d');
+  assert.strictEqual(addrs(choose(all(100, 300), 2)), 'c d');
+  assert.strictEqual(addrs(choose(all(100, 300), Infinity)), 'a b c d');
+  assert.strictEqual(addrs(choose([], 2)), '');
+  /* Many problems leave room for the busiest, but fill what isn't used */
+  const problems = ['p', 'q', 'r', 's', 't'].map((a) => group(a, null, []));
+  assert.strictEqual(addrs(choose([...problems, ...all(1, 2)], 4)), 'p a c d');
+  assert.strictEqual(addrs(choose(problems, 4)).split(' ').length, 4);
+  /* The selected one stays */
+  assert.strictEqual(addrs(createChooser()(all(100, 90), 2, 'a')), 'a d');
+  /* Subscribers that want other senders are a problem too */
+  const filtered = group('f', 1);
+  filtered.senders[0].unwanted = true;
+  assert.strictEqual(addrs(createChooser()([...all(100, 90).slice(0, 3), filtered], 2)), 'b f');
+});
+
+test('the layout keeps its order, whatever the rates', () => {
+  const at = (x, y) => layout([
+    group('239.1.1.1', x, ['10.0.0.20', '10.0.0.3']), group('239.1.1.2', y, ['10.0.0.3']),
+    group('239.1.1.3', 0, []), group('239.1.1.4', y, ['10.0.0.100'])], 1200);
+  const order = (l) => addrs(l.rows.map((r) => r.g));
+  const l = at(1e6, 1e8);
+  /* 10.0.0.3's own, then the one it shares; no sender comes last */
+  assert.strictEqual(order(l), '239.1.1.2 239.1.1.1 239.1.1.4 239.1.1.3');
+  assert.strictEqual(order(at(1e9, 1e3)), order(l));
+  assert.strictEqual(l.senders.map((s) => s.key).join(' '), '10.0.0.3 10.0.0.20 10.0.0.100');
+
+  /* Nothing overlaps, and the streams fill the sender's bar */
+  l.rows.slice(1).forEach((r, i) => assert.ok(r.y > l.rows[i].y + l.rows[i].h + 20));
+  l.senders.slice(1).forEach((s, i) => assert.ok(s.y >= l.senders[i].y + l.senders[i].h + 14));
+  const first = l.senders[0];
+  assert.strictEqual(first.h, l.rows[0].streams[0].h + l.rows[1].streams[0].h);
+  assert.strictEqual(l.rows[1].streams[0].from, first.y + l.rows[0].streams[0].h);
+});
+
+test('a group with many senders has the rest in one', () => {
+  const g = group('239.1.1.1', 8000, ['1.1.1.1', '1.1.1.2', '1.1.1.3', '1.1.1.4', '1.1.1.5', '1.1.1.6', '1.1.1.7', '1.1.1.8']);
+  g.total_senders = 20;
+  const { streams } = layout([g], 1200).rows[0];
+  assert.strictEqual(streams.length, 6);
+  assert.strictEqual(streams[5].label, '15 more');
+  g.senders[7].bytes = 101; /* sent most */
+  assert.strictEqual(layout([g], 1200).rows[0].streams[4].key, '1.1.1.8');
+  assert.strictEqual(streams[5].bps, 3000);
+});
+
+test('the rest has a rate only if it is known, and no rounding errors', () => {
+  const g = group('239.1.1.1', 0.3, ['1.1.1.1', '1.1.1.2', '1.1.1.3']);
+  g.total_senders = 4;
+  g.bps = 0.30000000000000004;
+  assert.strictEqual(layout([g], 1200).rows[0].streams[3].bps, 0);
+  g.bps = null;
+  assert.strictEqual(layout([g], 1200).rows[0].streams[3].bps, null);
+  g.senders = [];
+  assert.strictEqual(layout([g], 1200).rows[0].streams[0].label, '4 hosts');
+});
+
+test('only what is wanted goes on to the subscribers', () => {
+  const g = group('239.1.1.1', 2e6, ['1.1.1.1', '1.1.1.2']);
+  g.senders[0].unwanted = true;
+  const row = layout([g], 1200).rows[0];
+  assert.strictEqual(row.streams.map((s) => s.key).join(' '), '1.1.1.2 1.1.1.1');
+  assert.strictEqual(row.received, row.streams[0].h);
+  assert.strictEqual(layout([group('239.1.1.1', 1, ['1.1.1.1'], 0)], 1200).rows[0].received, 0);
+});
+
+test('thickness is by the factor', () => {
+  assert.strictEqual(thickness(null), 2);
+  assert.strictEqual(thickness(1), 2);
+  assert.ok(Math.abs(thickness(1e9) - thickness(1e8) - 5) < 1e-9);
 });
 
 test('text', () => {
   assert.strictEqual(formatTime(59), '59 s');
   assert.strictEqual(formatTime(260), '4 min 20 s');
 
-  assert.strictEqual(formatHosts([], 0), 'none');
+  assert.strictEqual(formatPacketRate(0.5), '1 pps');
+  assert.strictEqual(formatPacketRate(489.7), '490 pps');
   assert.strictEqual(formatHosts([{ addr: 'a' }], 1), 'a');
   assert.strictEqual(formatHosts([], 1), '1 host'); /* not in the message */
   assert.strictEqual(formatHosts([{ addr: 'a' }], 7), '7 hosts');

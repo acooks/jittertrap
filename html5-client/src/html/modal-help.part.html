@@ -62,12 +62,14 @@
                         <tr>
                           <td class="align-top"><strong>Multicast</strong></td>
                           <td>
-                            Lists the IPv4 multicast groups with their senders, subscribers and rate, updated once a second. Click a group for the details of each sender and subscriber.
+                            Shows IPv4 multicast streams from their senders, through their groups, to the subscribers, updated once a second. The bands are thicker for higher bitrates, on a logarithmic scale. Every subscriber gets the whole stream, so a group's subscribers are shown as one.
+                            <br><br>
+                            <span style="color: #4682B4;">Blue</span> streams have subscribers. <span style="color: #a65f00;">Orange</span> ones don't, or only subscribers that want other senders. A dashed line is a group that has subscribers, but no sender. Click a group for the details of each sender and subscriber.
                             <ul class="mb-0 mt-1">
                               <li><strong>Querier</strong> &mdash; the router or switch that regularly asks who is subscribed (IGMP). Without one, switches forget subscriptions, and streams stop.</li>
                               <li><strong>Wants</strong> &mdash; with IGMPv3, a host can subscribe to particular senders only.</li>
                               <li><strong>Expires in</strong> &mdash; when the subscription ends unless the host is heard from again. It is renewed each time the host answers the querier.</li>
-                              <li><strong>Not heard from lately</strong> &mdash; with IGMPv1 and v2 a host keeps quiet when another answers. It may still be subscribed, or have left.</li>
+                              <li><strong>Others answered for it</strong> &mdash; normal with IGMPv1 and v2: a host keeps quiet when another answers. It may still be subscribed, or have left.</li>
                             </ul>
                             <br>
                             <strong>What may be missing:</strong> only what reaches this interface is listed. A switch that snoops IGMP doesn't pass on other hosts' subscriptions. To see them, use a mirror port, or run JitterTrap on the router or an inline bridge. Hosts that subscribed before the capture began appear when they next answer the querier.

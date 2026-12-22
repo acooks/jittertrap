@@ -12,8 +12,8 @@ const char *jt_mcast_test_msg_get(void);
 
 /* With all of these full, the message still fits in MAX_JSON_MSG_LEN */
 #define JT_MCAST_MAX_QUERIERS 8
-#define JT_MCAST_MAX_GROUPS 180
-#define JT_MCAST_MAX_MEMBERS 140 /* of all groups together, as is this: */
+#define JT_MCAST_MAX_GROUPS 160
+#define JT_MCAST_MAX_MEMBERS 120 /* of all groups together, as is this: */
 #define JT_MCAST_MAX_SENDERS 120
 #define JT_MCAST_MAX_SOURCES 4   /* per member */
 
@@ -41,13 +41,15 @@ struct jt_mcast_sender {
 	int64_t packets;
 	int64_t bytes;
 	int idle_s;
+	int unwanted;      /* No member wants what this one sends */
 };
 
 struct jt_mcast_group {
 	char addr[INET_ADDRSTRLEN];
 	int total_members; /* Those that didn't fit in the message included */
 	int total_senders;
-	int64_t bytes;     /* Of all senders */
+	int64_t packets;   /* Of all senders */
+	int64_t bytes;
 	int num_members;   /* In the message: its part of members below, which */
 	int num_senders;   /* are in the order of the groups. Senders too. */
 };

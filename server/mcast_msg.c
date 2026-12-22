@@ -37,6 +37,14 @@ static int by_addr(const void *a, const void *b)
 	return x < y ? -1 : x > y;
 }
 
+static int by_bytes(const void *a, const void *b)
+{
+	uint64_t x = (*(const struct mcast_group *const *)a)->bytes;
+	uint64_t y = (*(const struct mcast_group *const *)b)->bytes;
+
+	return x > y ? -1 : x < y ? 1 : by_addr(a, b);
+}
+
 static void fill_querier(struct jt_mcast_querier *out,
                          const struct mcast_querier *q)
 {
@@ -62,18 +70,49 @@ static void fill_member(struct jt_mcast_member *out,
 		addr_str(m->sources[i], out->sources[i]);
 }
 
+static int is_wanted(const struct mcast_group *g, struct in_addr sender)
+{
+	for (unsigned int i = 0; i < g->num_members; i++) {
+		const struct mcast_member *m = &g->members[i];
+		int listed = 0;
+
+		if (m->more_sources)
+			return 1; /* Unknown, so nothing to warn about */
+		for (int k = 0; k < (int)m->num_sources; k++)
+			listed |= m->sources[k].s_addr == sender.s_addr;
+		if (listed != !!m->exclude)
+			return 1;
+	}
+	return 0;
+}
+
+static int by_traffic(const void *a, const void *b)
+{
+	const struct jt_mcast_group *x = *(struct jt_mcast_group *const *)a;
+	const struct jt_mcast_group *y = *(struct jt_mcast_group *const *)b;
+
+	if (x->bytes != y->bytes)
+		return x->bytes > y->bytes ? -1 : 1;
+	return x < y ? -1 : x > y;
+}
+
 /* Each group gets one place, then each that needs it another, and so on until
- * there are no more: a few big groups don't leave the others without */
+ * there are no more: a few big groups don't leave the others without. Those
+ * with most traffic go first. */
 static void share_places(struct jt_msg_mcast *m)
 {
 	int members = JT_MCAST_MAX_MEMBERS;
 	int senders = JT_MCAST_MAX_SENDERS;
+	struct jt_mcast_group *order[JT_MCAST_MAX_GROUPS];
 	int given;
 
+	for (int i = 0; i < m->num_groups; i++)
+		order[i] = &m->groups[i];
+	qsort(order, (size_t)m->num_groups, sizeof(order[0]), by_traffic);
 	do {
 		given = 0;
 		for (int i = 0; i < m->num_groups; i++) {
-			struct jt_mcast_group *g = &m->groups[i];
+			struct jt_mcast_group *g = order[i];
 
 			if (members && g->num_members < g->total_members) {
 				g->num_members++;
@@ -94,6 +133,7 @@ static void fill_group(struct jt_mcast_group *out, const struct mcast_group *g)
 	addr_str(g->addr, out->addr);
 	out->total_members = (int)g->num_members;
 	out->total_senders = (int)g->num_senders;
+	out->packets = (int64_t)g->packets;
 	out->bytes = (int64_t)g->bytes;
 }
 
@@ -111,7 +151,41 @@ static void fill_group_lists(struct jt_msg_mcast *m,
 		s->packets = (int64_t)g->senders[i].packets;
 		s->bytes = (int64_t)g->senders[i].bytes;
 		s->idle_s = seconds(g->senders[i].last_packet, now);
+		s->unwanted = !is_wanted(g, g->senders[i].addr);
 	}
+}
+
+static int has_problem(const struct mcast_group *g)
+{
+	return !g->num_members || !g->num_senders;
+}
+
+/* Which of the n groups are in the message, in order of address, if not all
+ * fit: those with most traffic, but at least half are for those without
+ * members or senders, if there are so many. Returns how many. */
+static int choose_groups(const struct mcast_group **groups, int n)
+{
+	int problems = 0;
+	int others;
+	int chosen = 0;
+
+	for (int i = 0; i < n; i++)
+		problems += has_problem(groups[i]);
+	others = min(n - problems, JT_MCAST_MAX_GROUPS -
+	                               min(problems, JT_MCAST_MAX_GROUPS / 2));
+	problems = min(problems, JT_MCAST_MAX_GROUPS - others);
+
+	qsort(groups, (size_t)n, sizeof(groups[0]), by_bytes);
+	for (int i = 0; i < n; i++) {
+		int *left = has_problem(groups[i]) ? &problems : &others;
+
+		if (*left) {
+			(*left)--;
+			groups[chosen++] = groups[i];
+		}
+	}
+	qsort(groups, (size_t)chosen, sizeof(groups[0]), by_addr);
+	return chosen;
 }
 
 void mcast_msg_fill(struct jt_msg_mcast *m, const struct mcast_table *t,
@@ -138,8 +212,7 @@ void mcast_msg_fill(struct jt_msg_mcast *m, const struct mcast_table *t,
 
 	while ((g = mcast_table_next(t, g)))
 		groups[m->total_groups++] = g;
-	qsort(groups, (size_t)m->total_groups, sizeof(groups[0]), by_addr);
-	m->num_groups = min(m->total_groups, JT_MCAST_MAX_GROUPS);
+	m->num_groups = choose_groups(groups, m->total_groups);
 	for (int i = 0; i < m->num_groups; i++)
 		fill_group(&m->groups[i], groups[i]);
 	share_places(m);

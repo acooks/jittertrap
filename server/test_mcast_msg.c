@@ -49,7 +49,7 @@ static void test_one(void)
 	/* In order of address */
 	assert(!strcmp(m.groups[0].addr, "239.1.1.1"));
 	assert(m.groups[0].num_senders == 1 && m.groups[0].num_members == 0);
-	assert(m.groups[0].bytes == 100);
+	assert(m.groups[0].packets == 1 && m.groups[0].bytes == 100);
 	assert(m.senders[0].bytes == 100 && m.senders[0].idle_s == 60);
 	assert(m.groups[1].num_members == 1 && m.members[0].left_s == 200);
 	assert(m.members[0].exclude && !m.members[0].presumed);
@@ -78,6 +78,12 @@ static void test_full(void)
 		members += m.groups[i].num_members;
 	}
 	assert(members == m.num_members);
+
+	/* One with traffic is there, wherever its address is */
+	mcast_table_data(t, ip(0x0A000001), ip(0xEFFFFFFF), 100, 1000);
+	mcast_msg_fill(&m, t, 1000);
+	assert(m.total_groups == 301 && m.num_groups == JT_MCAST_MAX_GROUPS);
+	assert(!strcmp(m.groups[m.num_groups - 1].addr, "239.255.255.255"));
 	mcast_table_free(t);
 
 	/* With places to spare, the big ones share them */
@@ -96,9 +102,57 @@ static void test_full(void)
 	mcast_table_free(t);
 }
 
+/* Groups with a problem and busy ones both get in, and the busiest group's
+ * sender is there */
+static void test_choice(void)
+{
+	struct mcast_table *t = mcast_table_new(500);
+	int problems = 0;
+
+	for (uint32_t g = 0; g < 200; g++) {
+		join(t, 0x0A000001, 0xEF000000 + g);
+		mcast_table_data(t, ip(0x0A000002), ip(0xEF000000 + g), 100 + g, 1000);
+		join(t, 0x0A000001, 0xEF010000 + g);
+	}
+	mcast_msg_fill(&m, t, 1000);
+	assert(m.total_groups == 400 && m.num_groups == JT_MCAST_MAX_GROUPS);
+	for (int i = 0; i < m.num_groups; i++)
+		problems += !m.groups[i].total_senders;
+	assert(problems == JT_MCAST_MAX_GROUPS / 2);
+	assert(!strcmp(m.groups[JT_MCAST_MAX_GROUPS / 2 - 1].addr, "239.0.0.199"));
+	assert(m.groups[JT_MCAST_MAX_GROUPS / 2 - 1].num_senders == 1);
+	mcast_table_free(t);
+}
+
+/* An IGMPv3 host that wants another sender doesn't receive this one */
+static void test_unwanted(void)
+{
+	/* Only from 10.0.0.2 */
+	static const uint8_t record[] = { IGMP_IS_INCLUDE, 0, 0, 1,
+	                                  232, 1, 1, 1, 10, 0, 0, 2 };
+	struct igmp_msg msg = { .kind = IGMP_REPORT, .version = 3,
+	                        .records = record, .num_records = 1 };
+	struct mcast_table *t = mcast_table_new(500);
+
+	mcast_table_igmp(t, ip(0x0A000008), &msg, 1000);
+	mcast_table_data(t, ip(0x0A000002), ip(0xE8010101), 100, 1000);
+	mcast_table_data(t, ip(0x0A000003), ip(0xE8010101), 100, 1000);
+	mcast_msg_fill(&m, t, 1000);
+	assert(m.num_senders == 2);
+	for (int i = 0; i < 2; i++)
+		assert(m.senders[i].unwanted == !strcmp(m.senders[i].addr, "10.0.0.3"));
+
+	join(t, 0x0A000009, 0xE8010101); /* wants any */
+	mcast_msg_fill(&m, t, 1000);
+	assert(!m.senders[0].unwanted && !m.senders[1].unwanted);
+	mcast_table_free(t);
+}
+
 int main(void)
 {
 	test_one();
+	test_choice();
+	test_unwanted();
 	test_full();
 	printf("test-mcast-msg: all tests passed\n");
 	return 0;

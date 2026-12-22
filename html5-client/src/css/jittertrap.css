@@ -73,60 +73,152 @@
 }
 
 /* Multicast */
-#mcast-table td {
-  white-space: nowrap;
-}
-
-#mcast-table td.mcast-wants {
-  white-space: normal;
-}
-
-.mcast-name {
-  margin-left: 0.5rem;
-}
 
 /* Only on wide screens, where there are no buttons to say what this is */
 .mcast-title {
   display: none;
 }
 
+#mcast-diagram {
+  display: block;
+  fill: currentColor;
+  font-size: 13px;
+}
+
+.mcast-head {
+  font-weight: bold;
+}
+
+.mcast-group {
+  cursor: pointer;
+}
+
+.mcast-hit {
+  fill: transparent;
+}
+
+.mcast-group:hover .mcast-hit {
+  fill: #f6f8fa;
+}
+
+.mcast-group:focus {
+  outline: none;
+}
+
+.mcast-group:focus-visible .mcast-hit {
+  stroke: #4682B4;
+  stroke-width: 2px;
+}
+
+/* Blue: someone receives it. Orange: nobody does. Grey: nothing is sent. */
+.mcast-in,
+.mcast-out {
+  fill: #9dbfde;
+}
+
+.mcast-bar {
+  fill: #4682B4;
+}
+
+.mcast-in-unwanted {
+  fill: #f3c27a;
+}
+
+.mcast-unwanted .mcast-bar {
+  fill: #e0a040;
+}
+
+.mcast-waiting .mcast-bar {
+  fill: #999;
+}
+
+.mcast-wait {
+  stroke: #999;
+  stroke-width: 1.5px;
+  stroke-dasharray: 4 5;
+}
+
+.mcast-sender-bar {
+  fill: #666;
+}
+
+.mcast-faded {
+  opacity: 0.25;
+}
+
+.mcast-rate {
+  fill: #6c757d;
+  color: #6c757d;
+}
+
+.mcast-problem {
+  fill: #a65f00;
+  color: #a65f00;
+}
+
+.mcast-selected .mcast-addr {
+  font-weight: bold;
+}
+
+/* On small screens */
+.mcast-item {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  width: 100%;
+  padding: 0.4rem 0.25rem;
+  border: 0;
+  border-top: 1px solid #dee2e6;
+  background: none;
+  font-size: 0.875rem;
+  text-align: left;
+}
+
+.mcast-item.mcast-selected {
+  background-color: rgba(70, 130, 180, 0.12);
+}
+
+.mcast-item .mcast-ends {
+  flex-basis: 100%;
+}
+
+.mcast-common-group {
+  padding: 0 0.5rem 0 0;
+  vertical-align: baseline;
+}
+
+#mcast-details {
+  margin: 0.5rem 0;
+  padding-top: 0.75rem;
+  border-top: 1px solid #dee2e6;
+  overflow-x: auto;
+}
+
 /* Side by side if there is room, wherever the panel is */
-.mcast-lists {
+.mcast-tables {
   display: flex;
   flex-wrap: wrap;
   align-items: flex-start;
-  column-gap: 2rem;
+  column-gap: 3rem;
 }
 
-.mcast-lists > table {
-  flex: 1 1 22rem;
-  width: auto;
+.mcast-tables > * {
+  margin-bottom: 0.5rem;
 }
 
-.mcast-toggle {
-  padding: 0;
-  font-size: inherit;
+.mcast-tables th {
+  color: #6c757d;
+  font-weight: normal;
 }
 
-.mcast-toggle::before {
-  content: "\25B8"; /* a triangle: right, and down when open */
-  display: inline-block;
-  width: 1.2em;
+.mcast-cell {
+  padding: 0.15rem 1.25rem 0.15rem 0;
+  vertical-align: top;
+  white-space: nowrap;
 }
 
-.mcast-toggle[aria-expanded="true"]::before {
-  content: "\25BE";
-}
-
-.mcast-details > td {
-  border-top: 0;
-  padding-left: 1.5rem;
-}
-
-.mcast-caption {
-  caption-side: top;
-  padding: 0;
-  font-weight: bold;
+.mcast-long {
+  white-space: normal;
 }
 
 /* Style for the running program's play button */
@@ -224,16 +316,6 @@
   .measurements td,
   .measurements th {
     font-size: 0.8rem;
-  }
-
-  /* Make room for the rate */
-  #mcast-table {
-    font-size: 0.75rem;
-  }
-
-  .mcast-name {
-    display: block;
-    margin-left: 1.2em;
   }
 
   /* Make tab toggle buttons more compact */

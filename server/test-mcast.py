@@ -98,6 +98,7 @@ async def check(port):
         p = await c.wait("50 packets", lambda p: group(p, DATA_GROUP)["senders"][0]["packets"] == 50)
         sender = group(p, DATA_GROUP)["senders"][0]
         assert sender["addr"] == HOST and sender["bytes"] == 50 * 142, sender
+        assert sender["unwanted"], sender  # nobody has joined it
         assert not p["queriers"], p["queriers"]
         print("ok: joins, one for a single source, and a sender's packets")
 

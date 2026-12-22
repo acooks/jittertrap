@@ -68,7 +68,8 @@ struct mcast_group {
 	int members_left_out; /* There was no room for some, at some time */
 	struct mcast_sender *senders;
 	unsigned int num_senders;
-	uint64_t bytes; /* of all senders, forgotten ones too */
+	uint64_t packets; /* of all senders, forgotten ones too */
+	uint64_t bytes;
 	struct mcast_group *next; /* in the same hash bucket */
 };
 
