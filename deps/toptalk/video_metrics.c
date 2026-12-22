@@ -32,9 +32,29 @@ struct rtp_stream_key {
 /* Jitter histogram bucket count - 12 buckets from <10us to >100ms */
 #define JITTER_HIST_BUCKETS 12
 
+/* Packets of this many frames can be interleaved by reordering */
+#define RECENT_FRAMES 8
+
+/* Sequence numbers further than this from the highest are a restart, not
+ * loss or reordering */
+#define MAX_SEQ_JUMP 3000
+
+/* Sequence numbers to remember, to tell late packets from duplicates */
+#define SEQ_WINDOW 4096
+
+/* Packets after a restart can be this far out of order */
+#define SEQ_NEAR 64
+
 struct rtp_stream_entry {
 	struct rtp_stream_key key;       /* Composite key: flow + SSRC */
 	uint16_t last_seq;               /* Last sequence number */
+	int64_t base_seq;                /* First one, */
+	int64_t max_seq;                 /* and highest: they don't wrap */
+	uint8_t seen[SEQ_WINDOW / 8];    /* Bitmap of those up to max_seq */
+	uint16_t jump_seq;               /* Last one far from max_seq */
+	int jumped;                      /* The last one was: */
+#define JUMP_RESTART 1                   /*   the source restarted, or */
+#define JUMP_OUTAGE 2                    /*   all between were lost */
 	uint32_t last_timestamp;         /* Last RTP timestamp */
 	uint32_t first_timestamp;        /* First RTP timestamp seen */
 	struct timeval last_arrival;     /* Last packet arrival time */
@@ -42,7 +62,6 @@ struct rtp_stream_entry {
 	int64_t jitter;                  /* Jitter estimate (scaled by 16) */
 	uint32_t packets_received;       /* Total packets received */
 	uint32_t packets_lost;           /* Estimated lost packets */
-	uint32_t seq_discontinuities;    /* Sequence discontinuities */
 	uint8_t codec;                   /* Detected codec */
 	uint8_t audio_codec;             /* Detected audio codec */
 	uint8_t payload_type;            /* RTP payload type */
@@ -59,8 +78,8 @@ struct rtp_stream_entry {
 	uint32_t frame_count;            /* Total frames seen */
 	uint32_t keyframe_count;         /* Total keyframes seen */
 	uint32_t last_keyframe_num;      /* Frame number of last keyframe */
-	uint32_t prev_frame_ts;          /* Previous frame's RTP timestamp */
-	int prev_frame_ts_valid;         /* Have we seen a frame timestamp? */
+	uint32_t recent_ts[RECENT_FRAMES]; /* RTP timestamps of the last frames */
+	uint32_t last_keyframe_ts;       /* RTP timestamp of last keyframe */
 	uint16_t gop_frames;             /* Last measured GOP size */
 	uint64_t bytes_received;         /* Total bytes for bitrate calc */
 	struct timeval bitrate_window_start; /* Start of bitrate window */
@@ -218,36 +237,98 @@ static void update_rtp_jitter(struct rtp_stream_entry *entry,
 	entry->last_arrival = arrival;
 }
 
-/*
- * Check for sequence number discontinuity
- * Returns number of packets lost (0 if none)
- */
-static uint32_t check_seq_continuity(struct rtp_stream_entry *entry, uint16_t seq)
+static uint8_t *seen_byte(struct rtp_stream_entry *entry, int64_t seq)
 {
-	if (!entry->initialized) {
-		return 0;
+	/* & rather than %: seq can be below 0 */
+	return &entry->seen[(seq & (SEQ_WINDOW - 1)) / 8];
+}
+
+/* Mark a sequence number as seen. Returns whether it already was. */
+static int mark_seen(struct rtp_stream_entry *entry, int64_t seq)
+{
+	uint8_t *byte = seen_byte(entry, seq);
+	uint8_t bit = 1 << (seq & 7);
+	int seen = *byte & bit;
+
+	*byte |= bit;
+	return seen;
+}
+
+static void restart_seqs(struct rtp_stream_entry *entry, uint16_t seq)
+{
+	entry->base_seq = entry->max_seq = seq;
+	memset(entry->seen, 0, sizeof(entry->seen));
+	mark_seen(entry, seq);
+}
+
+/* Whether a jump ahead is an outage: the RTP timestamp went on with the
+ * clock, which it wouldn't if the source had restarted */
+static int is_outage(const struct rtp_stream_entry *entry,
+                     const struct rtp_info *info, struct timeval arrival)
+{
+	int64_t elapsed_ms =
+	    (int64_t)(arrival.tv_sec - entry->last_arrival.tv_sec) * 1000 +
+	    (arrival.tv_usec - entry->last_arrival.tv_usec) / 1000;
+	int64_t ts_ms = (int64_t)(int32_t)(info->rtp_timestamp -
+	                                   entry->last_timestamp) *
+	                1000 / entry->clock_rate_hz;
+
+	return elapsed_ms >= 100 && llabs(ts_ms - elapsed_ms) < 100;
+}
+
+/*
+ * Count the packets lost: those between the first sequence number and the
+ * highest that didn't come (as in RFC 3550 A.3, but duplicates don't make up
+ * for others). A late packet takes back the loss counted when it was skipped.
+ */
+static void update_loss(struct rtp_stream_entry *entry,
+                        const struct rtp_info *info, struct timeval arrival)
+{
+	uint16_t seq = info->last_seq;
+	int64_t ext;
+	int ahead;
+
+	if (entry->packets_received == 0) {
+		restart_seqs(entry, seq);
+		return;
 	}
 
-	/* Expected sequence number (with wraparound) */
-	uint16_t expected = entry->last_seq + 1;
+	ahead = (int16_t)(seq - (uint16_t)entry->max_seq);
+	if (abs(ahead) > MAX_SEQ_JUMP) {
+		int step = (int16_t)(seq - entry->jump_seq);
 
-	if (seq == expected) {
-		return 0;  /* No discontinuity */
+		/* Go on from here if the next one is near; else it's a stray */
+		if (!entry->jumped || step == 0 || abs(step) > SEQ_NEAR) {
+			entry->jumped = ahead > 0 && is_outage(entry, info, arrival)
+			                    ? JUMP_OUTAGE
+			                    : JUMP_RESTART;
+			entry->jump_seq = seq;
+			return;
+		}
+		if (entry->jumped == JUMP_OUTAGE)
+			entry->packets_lost += (int16_t)(entry->jump_seq -
+			                       (uint16_t)entry->max_seq) - 1;
+		restart_seqs(entry, entry->jump_seq);
+		ahead = step;
 	}
+	entry->jumped = 0;
 
-	/* Calculate gap (handle wraparound) */
-	int32_t gap = (int16_t)(seq - expected);
-
-	if (gap > 0 && gap < 1000) {
-		/* Likely packet loss */
-		return gap;
-	} else if (gap < 0 && gap > -100) {
-		/* Late/reordered packet - not loss */
-		return 0;
+	ext = entry->max_seq + ahead;
+	if (ahead > 0) {
+		/* Forget those that had these places in the window */
+		for (int64_t s = entry->max_seq + 1; s <= ext; s++)
+			*seen_byte(entry, s) &= ~(1 << (s & 7));
+		entry->packets_lost += ahead - 1;
+		entry->max_seq = ext;
+		mark_seen(entry, ext);
+	} else if (ext < entry->base_seq) {
+		/* The first to come wasn't the first sent */
+		entry->packets_lost += entry->base_seq - ext - 1;
+		entry->base_seq = ext;
+		mark_seen(entry, ext);
+	} else if (!mark_seen(entry, ext) && entry->packets_lost > 0) {
+		entry->packets_lost--;
 	}
-
-	/* Large gap - could be reset or severe loss, count as 1 discontinuity */
-	return 1;
 }
 
 int video_metrics_rtp_process(const struct flow *flow,
@@ -326,12 +407,7 @@ int video_metrics_rtp_process(const struct flow *flow,
 		entry->height = rtp_info->height;
 	}
 
-	/* Check sequence continuity */
-	uint32_t lost = check_seq_continuity(entry, rtp_info->last_seq);
-	if (lost > 0) {
-		entry->packets_lost += lost;
-		entry->seq_discontinuities++;
-	}
+	update_loss(entry, rtp_info, timestamp);
 
 	/* Update jitter estimate using actual RTP timestamp and clock rate */
 	update_rtp_jitter(entry, rtp_info->rtp_timestamp, timestamp, entry->clock_rate_hz);
@@ -687,38 +763,40 @@ int video_metrics_update_frame(const struct flow *flow,
 	if (!rtp)
 		return -1;
 
-	/* Detect new frame by RTP timestamp change.
-	 * In RTP video, all packets for the same frame share the same timestamp.
-	 * Only increment frame_count when timestamp changes (new frame starts).
-	 */
-	int is_new_frame = 0;
-	if (!rtp->prev_frame_ts_valid) {
-		/* First packet - this is the first frame */
-		is_new_frame = 1;
-		rtp->prev_frame_ts_valid = 1;
-		rtp->first_timestamp = rtp_ts;
-	} else if (rtp_ts != rtp->prev_frame_ts) {
-		/* Timestamp changed - new frame */
-		is_new_frame = 1;
+	/* All of a frame's packets have its timestamp. It is a new frame if
+	 * none of the last few had it: reordering interleaves frames, and
+	 * with B-frames the timestamps also go back. */
+	int known = rtp->frame_count < RECENT_FRAMES ? (int)rtp->frame_count
+	                                             : RECENT_FRAMES;
+	int is_new_frame = 1;
+	for (int i = 0; i < known; i++) {
+		if (rtp->recent_ts[i] == rtp_ts)
+			is_new_frame = 0;
 	}
-	rtp->prev_frame_ts = rtp_ts;
+	if (rtp->frame_count == 0)
+		rtp->first_timestamp = rtp_ts;
 	rtp->last_timestamp = rtp_ts;
 
 	if (is_new_frame) {
+		rtp->recent_ts[rtp->frame_count % RECENT_FRAMES] = rtp_ts;
 		rtp->frame_count++;
-
-		/* Track keyframes and GOP size */
-		if (is_keyframe) {
-			if (rtp->keyframe_count > 0) {
-				/* Calculate GOP size from frames since last keyframe */
-				rtp->gop_frames = rtp->frame_count - rtp->last_keyframe_num;
-			}
-			rtp->keyframe_count++;
-			rtp->last_keyframe_num = rtp->frame_count;
-		}
 
 		/* Accumulate frame in current window */
 		rtp->window_frames++;
+	}
+
+	/* Any packet can show that it's a keyframe: parameter sets and SEIs
+	 * come first, and each slice does */
+	if (is_keyframe &&
+	    (rtp->keyframe_count == 0 || rtp_ts != rtp->last_keyframe_ts)) {
+		if (rtp->keyframe_count > 0) {
+			/* GOP size: frames since the last keyframe */
+			rtp->gop_frames =
+			    rtp->frame_count - rtp->last_keyframe_num;
+		}
+		rtp->keyframe_count++;
+		rtp->last_keyframe_num = rtp->frame_count;
+		rtp->last_keyframe_ts = rtp_ts;
 	}
 
 	/* Track bytes for bitrate calculation */

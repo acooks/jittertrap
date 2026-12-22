@@ -1708,15 +1708,10 @@ static void handle_packet(uint8_t *user, const struct pcap_pkthdr *pcap_hdr,
 					                          pkt.timestamp);
 
 					/* Extract RTP payload for frame/keyframe tracking */
-					size_t rtp_hdr_size = RTP_HDR_MIN_SIZE +
-					    (RTP_CSRC_COUNT((struct hdr_rtp *)udp_payload) * 4);
-					if (RTP_EXTENSION((struct hdr_rtp *)udp_payload) &&
-					    udp_payload_len > rtp_hdr_size + 4) {
-						uint16_t ext_len = ntohs(*(uint16_t *)(udp_payload + rtp_hdr_size + 2));
-						rtp_hdr_size += 4 + (ext_len * 4);
-					}
+					size_t rtp_hdr_size = video_detect_rtp_header_len(
+					    udp_payload, udp_payload_len);
 
-					if (udp_payload_len > rtp_hdr_size) {
+					if (rtp_hdr_size && udp_payload_len > rtp_hdr_size) {
 						const uint8_t *rtp_payload = udp_payload + rtp_hdr_size;
 						size_t rtp_payload_len = udp_payload_len - rtp_hdr_size;
 						uint32_t rtp_ts = video_detect_get_rtp_timestamp(

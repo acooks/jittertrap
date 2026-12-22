@@ -664,16 +664,10 @@ int video_detect_rtp(const uint8_t *payload, size_t payload_len,
 	rtp_info->width = 0;
 	rtp_info->height = 0;
 
-	/* Calculate payload offset (skip CSRC and extension) */
-	size_t hdr_size = RTP_HDR_MIN_SIZE + (RTP_CSRC_COUNT(rtp) * 4);
-	if (RTP_EXTENSION(rtp) && payload_len > hdr_size + 4) {
-		/* Extension length is in 32-bit words at offset 2-3 */
-		uint16_t ext_len = ntohs(*(uint16_t *)(payload + hdr_size + 2));
-		hdr_size += 4 + (ext_len * 4);
-	}
+	size_t hdr_size = video_detect_rtp_header_len(payload, payload_len);
 
 	/* Detect codec from RTP payload - ensure we don't underflow */
-	if (payload_len <= hdr_size) {
+	if (!hdr_size || payload_len <= hdr_size) {
 		return VIDEO_STREAM_RTP;  /* Valid RTP but no payload to inspect */
 	}
 
@@ -1185,16 +1179,30 @@ int video_detect_is_keyframe(const uint8_t *rtp_payload, size_t len,
 			uint8_t fu_header = rtp_payload[2];
 			int start_bit = (fu_header >> 7) & 1;
 			uint8_t inner_type = fu_header & 0x3F;
-			/* H.265 IDR types: 19 (IDR_W_RADL), 20 (IDR_N_LP) */
-			if (start_bit && (inner_type == 19 || inner_type == 20))
+			if (start_bit && H265_NAL_IS_IRAP(inner_type))
 				return 1;
 		}
-		/* H.265 single NAL: IDR types 19, 20 */
-		if (h265_type == 19 || h265_type == 20)
+		if (H265_NAL_IS_IRAP(h265_type))
 			return 1;
 	}
 
 	return 0;
+}
+
+size_t video_detect_rtp_header_len(const uint8_t *packet, size_t len)
+{
+	const struct hdr_rtp *rtp = (const struct hdr_rtp *)packet;
+	size_t hdr_len = RTP_HDR_MIN_SIZE;
+
+	if (len < hdr_len)
+		return 0;
+	hdr_len += RTP_CSRC_COUNT(rtp) * 4;
+	if (RTP_EXTENSION(rtp)) {
+		if (len < hdr_len + 4)
+			return 0;
+		hdr_len += 4 + (packet[hdr_len + 2] << 8 | packet[hdr_len + 3]) * 4;
+	}
+	return hdr_len <= len ? hdr_len : 0;
 }
 
 uint32_t video_detect_get_rtp_timestamp(const uint8_t *payload, size_t payload_len)

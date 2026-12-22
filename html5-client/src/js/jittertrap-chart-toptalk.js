@@ -1190,9 +1190,9 @@
             <span class="video-label">Profile:</span>
             <span class="video-value">${formatProfile(flowData.video_codec, flowData.video_profile, flowData.video_level)}</span>
             <span class="video-label">GOP:</span>
-            <span class="video-value">${flowData.video_gop_frames > 0 ? flowData.video_gop_frames + ' frames' : '-'}</span>
+            <span class="video-value video-gop">${flowData.video_gop_frames > 0 ? flowData.video_gop_frames + ' frames' : '-'}</span>
             <span class="video-label">Keyframes:</span>
-            <span class="video-value">${flowData.video_keyframes || 0}</span>
+            <span class="video-value video-keyframes">${flowData.video_keyframes || 0}</span>
           </div>`;
       }
 
@@ -1404,6 +1404,9 @@
             detailsRow.select(".video-jitter").text(formatVideoJitter(flowData.video_jitter_us));
             detailsRow.select(".video-seq-loss").text(flowData.video_seq_loss || 0);
             detailsRow.select(".video-cc-errors").text(flowData.video_cc_errors || 0);
+            detailsRow.select(".video-gop").text(
+              flowData.video_gop_frames > 0 ? flowData.video_gop_frames + ' frames' : '-');
+            detailsRow.select(".video-keyframes").text(flowData.video_keyframes || 0);
 
             /* Update bitrate and FPS which may change over time */
             const bitrateEl = detailsRow.select(".video-bitrate");
