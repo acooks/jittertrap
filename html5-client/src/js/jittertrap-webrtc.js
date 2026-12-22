@@ -382,6 +382,8 @@
 
     currentFkey = fkey;
     currentSsrc = flowData.video_ssrc || 0;
+    /* Now, not after an await: the chart reuses flowData for other flows */
+    const rtcCodec = codecMap[flowData.video_codec] || RTC_CODEC.H264;
     isActive = true;
 
     createOverlay();
@@ -399,9 +401,6 @@
       await peerConnection.setLocalDescription(offer);
 
       updateStatus('Sending offer...');
-
-      /* Map codec to RTC enum */
-      const rtcCodec = codecMap[flowData.video_codec] || RTC_CODEC.H264;
 
       /* Send offer to server via main WebSocket */
       const msg = {
