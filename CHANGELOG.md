@@ -18,6 +18,9 @@ Fixes for playing RTP video in the browser, and for the RTP statistics. The pack
 - RTP "Seq Loss" no longer counts packets that are only late or duplicated (#125).
 - The RTP keyframe count includes keyframes that follow their parameter sets, and is updated while the details are open (#134).
 
+**Server**
+- Stopping it no longer hangs while someone is watching a video (#131), or now and then aborts in libnl.
+
 **Building**
 - `make -j` works in a clean checkout (#135).
 
