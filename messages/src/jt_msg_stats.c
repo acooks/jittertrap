@@ -182,7 +182,6 @@ int jt_stats_unpacker(json_t *root, void **data)
 	stats->timestamp.tv_nsec = json_integer_value(t);
 
 	*data = stats;
-	json_object_clear(params);
 	return 0;
 
 unpack_fail:

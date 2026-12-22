@@ -88,11 +88,9 @@ int jt_set_netem_unpacker(json_t *root, void **data)
 	params->rate = rate;
 
 	*data = params;
-	json_object_clear(params_token);
 	return 0;
 
 cleanup_unpack_fail:
 	free(params);
-	json_object_clear(params_token);
 	return -1;
 }

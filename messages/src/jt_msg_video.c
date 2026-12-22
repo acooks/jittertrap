@@ -73,7 +73,6 @@ int jt_video_error_unpacker(json_t *root, void **data)
 	}
 
 	*data = msg;
-	json_object_clear(params);
 	return 0;
 }
 
@@ -184,7 +183,6 @@ int jt_webrtc_offer_unpacker(json_t *root, void **data)
 	}
 
 	*data = msg;
-	json_object_clear(params);
 	return 0;
 }
 
@@ -255,7 +253,6 @@ int jt_webrtc_answer_unpacker(json_t *root, void **data)
 	}
 
 	*data = msg;
-	json_object_clear(params);
 	return 0;
 }
 
@@ -333,7 +330,6 @@ int jt_webrtc_ice_unpacker(json_t *root, void **data)
 	}
 
 	*data = msg;
-	json_object_clear(params);
 	return 0;
 }
 
@@ -398,7 +394,6 @@ int jt_webrtc_stop_unpacker(json_t *root, void **data)
 	}
 
 	*data = msg;
-	json_object_clear(params);
 	return 0;
 }
 
@@ -489,7 +484,6 @@ int jt_webrtc_status_unpacker(json_t *root, void **data)
 	}
 
 	*data = msg;
-	json_object_clear(params);
 	return 0;
 }
 
