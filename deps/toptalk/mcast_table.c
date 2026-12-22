@@ -1,0 +1,482 @@
+/*
+ * mcast_table.c - Multicast groups with their subscribers and senders
+ */
+
+#include <stdlib.h>
+#include <string.h>
+
+#include "mcast_table.h"
+
+#define NUM_BUCKETS 256 /* a power of 2 */
+
+struct mcast_table {
+	struct mcast_group *buckets[NUM_BUCKETS];
+	unsigned int num_groups;
+	struct mcast_querier queriers[MCAST_MAX_QUERIERS];
+	unsigned int num_queriers;
+	uint64_t dropped;
+};
+
+struct mcast_table *mcast_table_new(void)
+{
+	return calloc(1, sizeof(struct mcast_table));
+}
+
+static void free_group(struct mcast_group *g)
+{
+	free(g->members);
+	free(g->senders);
+	free(g);
+}
+
+void mcast_table_free(struct mcast_table *t)
+{
+	if (!t)
+		return;
+	for (int i = 0; i < NUM_BUCKETS; i++) {
+		while (t->buckets[i]) {
+			struct mcast_group *g = t->buckets[i];
+
+			t->buckets[i] = g->next;
+			free_group(g);
+		}
+	}
+	free(t);
+}
+
+static unsigned int bucket_of(struct in_addr group)
+{
+	uint32_t a = ntohl(group.s_addr);
+
+	return (a * 2654435761u) >> 24 & (NUM_BUCKETS - 1);
+}
+
+static struct mcast_group *find_group(const struct mcast_table *t,
+                                      struct in_addr group)
+{
+	struct mcast_group *g = t->buckets[bucket_of(group)];
+
+	while (g && g->addr.s_addr != group.s_addr)
+		g = g->next;
+	return g;
+}
+
+const struct mcast_group *mcast_table_find(const struct mcast_table *t,
+                                           struct in_addr group)
+{
+	return find_group(t, group);
+}
+
+static struct mcast_group *get_group(struct mcast_table *t,
+                                     struct in_addr group)
+{
+	struct mcast_group *g = find_group(t, group);
+	unsigned int bucket = bucket_of(group);
+
+	if (g)
+		return g;
+	if (t->num_groups < MCAST_MAX_GROUPS)
+		g = calloc(1, sizeof(*g));
+	if (!g) {
+		t->dropped++;
+		return NULL;
+	}
+	g->addr = group;
+	g->next = t->buckets[bucket];
+	t->buckets[bucket] = g;
+	t->num_groups++;
+	return g;
+}
+
+/* Room for one more in an array of n that doubles when it's full: at 0, 4, 8,
+ * 16... Returns 0 if there can't be, and the array is as it was. */
+static int grow(void **array, unsigned int n, unsigned int max, size_t size)
+{
+	void *bigger;
+
+	if (n >= max)
+		return 0;
+	if (n && (n < 4 || (n & (n - 1))))
+		return 1;
+	bigger = realloc(*array, (n ? n * 2 : 4) * size);
+	if (!bigger)
+		return 0;
+	*array = bigger;
+	return 1;
+}
+
+static struct mcast_member *find_member(struct mcast_group *g,
+                                        struct in_addr addr)
+{
+	for (unsigned int i = 0; i < g->num_members; i++) {
+		if (g->members[i].addr.s_addr == addr.s_addr)
+			return &g->members[i];
+	}
+	return NULL;
+}
+
+static struct mcast_member *add_member(struct mcast_table *t,
+                                       struct mcast_group *g,
+                                       struct in_addr addr)
+{
+	void *members = g->members;
+	struct mcast_member *m;
+
+	if (!grow(&members, g->num_members, MCAST_MAX_MEMBERS, sizeof(*m))) {
+		t->dropped++;
+		return NULL;
+	}
+	g->members = members;
+	m = &g->members[g->num_members++];
+	memset(m, 0, sizeof(*m));
+	m->addr = addr;
+	return m;
+}
+
+static void remove_member(struct mcast_group *g, struct mcast_member *m)
+{
+	*m = g->members[--g->num_members];
+}
+
+static void add_source(struct mcast_member *m, struct in_addr source)
+{
+	for (unsigned int i = 0; i < m->num_sources; i++) {
+		if (m->sources[i].s_addr == source.s_addr)
+			return;
+	}
+	if (m->num_sources < MCAST_MAX_SOURCES)
+		m->sources[m->num_sources++] = source;
+	else
+		m->more_sources = 1;
+}
+
+static void remove_source(struct mcast_member *m, struct in_addr source)
+{
+	for (unsigned int i = 0; i < m->num_sources; i++) {
+		if (m->sources[i].s_addr == source.s_addr) {
+			m->sources[i] = m->sources[--m->num_sources];
+			return;
+		}
+	}
+}
+
+/* Whether a member is subscribed to nothing, which is how v3 leaves */
+static int wants_nothing(const struct mcast_member *m)
+{
+	return !m->exclude && !m->num_sources && !m->more_sources;
+}
+
+static void heard_from(const struct mcast_table *t, struct mcast_member *m,
+                       uint8_t version, uint64_t now)
+{
+	m->version = version;
+	m->last_report = now;
+	m->expires = now + mcast_table_membership_ms(t);
+}
+
+/* A v1 or v2 report: for every source */
+static void old_report(struct mcast_table *t, struct in_addr src,
+                       const struct igmp_msg *msg, uint64_t now)
+{
+	struct mcast_group *g = get_group(t, msg->group);
+	struct mcast_member *m;
+
+	if (!g)
+		return;
+	m = find_member(g, src);
+	if (!m)
+		m = add_member(t, g, src);
+	if (m) {
+		m->exclude = 1;
+		m->num_sources = m->more_sources = 0;
+		heard_from(t, m, msg->version, now);
+	}
+	/* The others heard it too, and won't answer themselves */
+	for (unsigned int i = 0; i < g->num_members; i++) {
+		if (g->members[i].version < 3)
+			g->members[i].expires =
+			    now + mcast_table_membership_ms(t);
+	}
+}
+
+static void v3_record(struct mcast_table *t, struct in_addr src,
+                      const struct igmp_record *rec, uint64_t now)
+{
+	int add, whole = rec->type <= IGMP_TO_EXCLUDE;
+	struct mcast_group *g = find_group(t, rec->group);
+	struct mcast_member *m = g ? find_member(g, src) : NULL;
+
+	if (!m) {
+		/* Leaving, or blocking a source, without having joined */
+		if (rec->type == IGMP_BLOCK_OLD ||
+		    ((rec->type == IGMP_IS_INCLUDE ||
+		      rec->type == IGMP_TO_INCLUDE) && !rec->num_sources))
+			return;
+		g = get_group(t, rec->group);
+		m = g ? add_member(t, g, src) : NULL;
+		if (!m)
+			return;
+	}
+
+	if (whole) {
+		m->exclude = rec->type == IGMP_IS_EXCLUDE ||
+		             rec->type == IGMP_TO_EXCLUDE;
+		m->num_sources = m->more_sources = 0;
+	}
+	/* ALLOW_NEW adds to the sources wanted, or takes from those excluded.
+	 * BLOCK_OLD does the opposite. */
+	add = whole || (rec->type == IGMP_ALLOW_NEW) != m->exclude;
+	for (unsigned int i = 0; i < rec->num_sources; i++) {
+		struct in_addr source = igmp_source(rec->sources, i);
+
+		if (add)
+			add_source(m, source);
+		else
+			remove_source(m, source);
+	}
+
+	if (wants_nothing(m))
+		remove_member(g, m);
+	else
+		heard_from(t, m, 3, now);
+}
+
+static struct mcast_querier *get_querier(struct mcast_table *t,
+                                         struct in_addr addr)
+{
+	struct mcast_querier *q;
+
+	for (unsigned int i = 0; i < t->num_queriers; i++) {
+		if (t->queriers[i].addr.s_addr == addr.s_addr)
+			return &t->queriers[i];
+	}
+	if (t->num_queriers == MCAST_MAX_QUERIERS) {
+		t->dropped++;
+		return NULL;
+	}
+	q = &t->queriers[t->num_queriers++];
+	memset(q, 0, sizeof(*q));
+	q->addr = addr;
+	return q;
+}
+
+/* The querier's settings, or the defaults for those it doesn't tell */
+static uint64_t robustness_of(const struct mcast_querier *q)
+{
+	return q && q->robustness ? q->robustness : MCAST_DEFAULT_ROBUSTNESS;
+}
+
+static uint64_t interval_ms_of(const struct mcast_querier *q)
+{
+	return 1000ULL * (q && q->interval_sec ? q->interval_sec
+	                                       : MCAST_DEFAULT_INTERVAL_SEC);
+}
+
+static uint64_t max_resp_ms_of(const struct mcast_querier *q)
+{
+	return q && q->max_resp_ms ? q->max_resp_ms : MCAST_DEFAULT_MAX_RESP_MS;
+}
+
+/* The querier asks who is still there, having heard someone leave: those that
+ * don't answer soon are gone */
+static void group_query(struct mcast_table *t, const struct igmp_msg *msg,
+                        uint64_t now)
+{
+	struct mcast_group *g = find_group(t, msg->group);
+	uint64_t expires = now + msg->max_resp_ms *
+	                   (msg->robustness ? msg->robustness
+	                                    : MCAST_DEFAULT_ROBUSTNESS);
+
+	/* About some sources only, or not to change timers */
+	if (!g || msg->num_sources || msg->suppress)
+		return;
+	for (unsigned int i = 0; i < g->num_members; i++) {
+		if (g->members[i].expires > expires)
+			g->members[i].expires = expires;
+	}
+}
+
+static void query(struct mcast_table *t, struct in_addr src,
+                  const struct igmp_msg *msg, uint64_t now)
+{
+	struct mcast_querier *q = get_querier(t, src);
+
+	if (msg->group.s_addr)
+		group_query(t, msg, now);
+	if (!q)
+		return;
+
+	q->version = msg->version;
+	if (msg->version == 3) {
+		q->robustness = msg->robustness;
+		q->interval_sec = msg->interval_sec;
+	} else {
+		q->robustness = 0;
+		q->interval_sec = 0;
+	}
+	/* One about a group asks for an answer sooner than general ones do */
+	if (!msg->group.s_addr) {
+		q->max_resp_ms = msg->max_resp_ms;
+		q->prev_query = q->last_query;
+		q->last_query = now;
+	}
+	/* As long as another router would wait before taking over */
+	q->expires = now + robustness_of(q) * interval_ms_of(q) +
+	             max_resp_ms_of(q) / 2;
+}
+
+void mcast_table_igmp(struct mcast_table *t, struct in_addr src,
+                      struct igmp_msg *msg, uint64_t now)
+{
+	struct igmp_record rec;
+	struct mcast_group *g;
+	struct mcast_member *m;
+
+	switch (msg->kind) {
+	case IGMP_QUERY:
+		query(t, src, msg, now);
+		break;
+	case IGMP_LEAVE:
+		g = find_group(t, msg->group);
+		m = g ? find_member(g, src) : NULL;
+		if (m)
+			remove_member(g, m);
+		break;
+	case IGMP_REPORT:
+		if (msg->version < 3) {
+			old_report(t, src, msg, now);
+			break;
+		}
+		while (igmp_next_record(msg, &rec))
+			v3_record(t, src, &rec, now);
+		break;
+	}
+}
+
+void mcast_table_data(struct mcast_table *t, struct in_addr src,
+                      struct in_addr group, uint32_t bytes, uint64_t now)
+{
+	struct mcast_group *g = get_group(t, group);
+	struct mcast_sender *s = NULL;
+
+	if (!g)
+		return;
+	for (unsigned int i = 0; i < g->num_senders && !s; i++) {
+		if (g->senders[i].addr.s_addr == src.s_addr)
+			s = &g->senders[i];
+	}
+	if (!s) {
+		void *senders = g->senders;
+
+		if (!grow(&senders, g->num_senders, MCAST_MAX_SENDERS,
+		          sizeof(*s))) {
+			t->dropped++;
+			return;
+		}
+		g->senders = senders;
+		s = &g->senders[g->num_senders++];
+		memset(s, 0, sizeof(*s));
+		s->addr = src;
+	}
+	s->packets++;
+	s->bytes += bytes;
+	s->last_packet = now;
+}
+
+static void expire_group(struct mcast_group *g, uint64_t now)
+{
+	for (unsigned int i = 0; i < g->num_members;) {
+		if (g->members[i].expires <= now)
+			remove_member(g, &g->members[i]);
+		else
+			i++;
+	}
+	for (unsigned int i = 0; i < g->num_senders;) {
+		if (now - g->senders[i].last_packet >= MCAST_SENDER_TIMEOUT_MS)
+			g->senders[i] = g->senders[--g->num_senders];
+		else
+			i++;
+	}
+}
+
+void mcast_table_expire(struct mcast_table *t, uint64_t now)
+{
+	for (int i = 0; i < NUM_BUCKETS; i++) {
+		struct mcast_group **link = &t->buckets[i];
+
+		while (*link) {
+			struct mcast_group *g = *link;
+
+			expire_group(g, now);
+			if (g->num_members || g->num_senders) {
+				link = &g->next;
+				continue;
+			}
+			*link = g->next;
+			free_group(g);
+			t->num_groups--;
+		}
+	}
+	for (unsigned int i = 0; i < t->num_queriers;) {
+		if (t->queriers[i].expires <= now)
+			t->queriers[i] = t->queriers[--t->num_queriers];
+		else
+			i++;
+	}
+}
+
+const struct mcast_group *mcast_table_next(const struct mcast_table *t,
+                                           const struct mcast_group *g)
+{
+	unsigned int i = 0;
+
+	if (g) {
+		if (g->next)
+			return g->next;
+		i = bucket_of(g->addr) + 1;
+	}
+	for (; i < NUM_BUCKETS; i++) {
+		if (t->buckets[i])
+			return t->buckets[i];
+	}
+	return NULL;
+}
+
+unsigned int mcast_table_num_groups(const struct mcast_table *t)
+{
+	return t->num_groups;
+}
+
+const struct mcast_querier *mcast_table_queriers(const struct mcast_table *t,
+                                                 unsigned int *n)
+{
+	*n = t->num_queriers;
+	return t->queriers;
+}
+
+const struct mcast_querier *mcast_table_querier(const struct mcast_table *t)
+{
+	const struct mcast_querier *lowest = NULL;
+
+	for (unsigned int i = 0; i < t->num_queriers; i++) {
+		const struct mcast_querier *q = &t->queriers[i];
+
+		if (q->addr.s_addr &&
+		    (!lowest ||
+		     ntohl(q->addr.s_addr) < ntohl(lowest->addr.s_addr)))
+			lowest = q;
+	}
+	return lowest;
+}
+
+uint64_t mcast_table_membership_ms(const struct mcast_table *t)
+{
+	const struct mcast_querier *q = mcast_table_querier(t);
+
+	return robustness_of(q) * interval_ms_of(q) + max_resp_ms_of(q);
+}
+
+uint64_t mcast_table_dropped(const struct mcast_table *t)
+{
+	return t->dropped;
+}

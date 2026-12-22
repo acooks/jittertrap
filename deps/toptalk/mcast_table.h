@@ -1,0 +1,110 @@
+#ifndef MCAST_TABLE_H
+#define MCAST_TABLE_H
+
+#include <stdint.h>
+#include <netinet/in.h>
+
+#include "igmp.h"
+
+/*
+ * Who is subscribed to which IPv4 multicast group, who sends to it, and who
+ * asks (the queriers), from the IGMP messages and the traffic seen: what the
+ * table of a switch that snoops IGMP should hold.
+ *
+ * Subscribers are kept per host, as v3 hosts all report. With v1 and v2 only
+ * one host per group answers a query and the others keep quiet, so one that
+ * answers keeps the others of v1 and v2 alive too.
+ *
+ * What comes from the network is limited in number, and counted in dropped
+ * when there is no room. Not thread-safe. Times are in ms, from any clock that
+ * doesn't go back.
+ */
+
+#define MCAST_MAX_GROUPS 512
+#define MCAST_MAX_MEMBERS 128 /* per group */
+#define MCAST_MAX_SENDERS 32  /* per group */
+#define MCAST_MAX_SOURCES 16  /* per member */
+#define MCAST_MAX_QUERIERS 8
+
+/* A sender is forgotten after this long without a packet */
+#define MCAST_SENDER_TIMEOUT_MS 30000
+
+/* Used until a querier says otherwise, as v1's and v2's don't (RFC 3376, 8) */
+#define MCAST_DEFAULT_ROBUSTNESS 2
+#define MCAST_DEFAULT_INTERVAL_SEC 125
+#define MCAST_DEFAULT_MAX_RESP_MS 10000
+
+struct mcast_member {
+	struct in_addr addr;
+	uint8_t version;       /* of the IGMP it speaks */
+	uint8_t exclude;       /* Wants every source but these; else only these */
+	uint8_t num_sources;
+	uint8_t more_sources;  /* There were more than fit here */
+	struct in_addr sources[MCAST_MAX_SOURCES];
+	uint64_t last_report;
+	uint64_t expires;
+};
+
+struct mcast_sender {
+	struct in_addr addr;
+	uint64_t packets;
+	uint64_t bytes;
+	uint64_t last_packet;
+};
+
+struct mcast_group {
+	struct in_addr addr;
+	struct mcast_member *members;
+	unsigned int num_members;
+	struct mcast_sender *senders;
+	unsigned int num_senders;
+	struct mcast_group *next; /* in the same hash bucket */
+};
+
+struct mcast_querier {
+	struct in_addr addr;
+	uint8_t version;
+	uint8_t robustness;    /* 0: not told */
+	uint32_t interval_sec; /* 0: not told */
+	uint32_t max_resp_ms;
+	uint64_t last_query;   /* general ones only, as is prev_query: */
+	uint64_t prev_query;   /* the time between them. 0: none yet */
+	uint64_t expires;
+};
+
+struct mcast_table;
+
+struct mcast_table *mcast_table_new(void); /* NULL if out of memory */
+void mcast_table_free(struct mcast_table *t);
+
+/* An IGMP message from the host src. Uses up msg's records. */
+void mcast_table_igmp(struct mcast_table *t, struct in_addr src,
+                      struct igmp_msg *msg, uint64_t now);
+
+/* Packets of other kinds sent to a multicast group */
+void mcast_table_data(struct mcast_table *t, struct in_addr src,
+                      struct in_addr group, uint32_t bytes, uint64_t now);
+
+/* Forget what has expired. Call it regularly, and before reading. */
+void mcast_table_expire(struct mcast_table *t, uint64_t now);
+
+/* Every group, in no order: start with NULL. NULL after the last one. */
+const struct mcast_group *mcast_table_next(const struct mcast_table *t,
+                                           const struct mcast_group *g);
+const struct mcast_group *mcast_table_find(const struct mcast_table *t,
+                                           struct in_addr group);
+unsigned int mcast_table_num_groups(const struct mcast_table *t);
+const struct mcast_querier *mcast_table_queriers(const struct mcast_table *t,
+                                                 unsigned int *n);
+
+/* The one in charge: of those there are, the one with the lowest address
+ * (RFC 2236). Not 0.0.0.0, which some switches ask from. NULL if none. */
+const struct mcast_querier *mcast_table_querier(const struct mcast_table *t);
+
+/* How long a subscription lasts without a new report */
+uint64_t mcast_table_membership_ms(const struct mcast_table *t);
+
+/* Groups, hosts and so on there was no room for */
+uint64_t mcast_table_dropped(const struct mcast_table *t);
+
+#endif

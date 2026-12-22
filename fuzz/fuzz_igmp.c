@@ -1,12 +1,14 @@
 /*
- * IGMP messages, read as toptalk does. An input is one message; its checksum
- * is corrected first, or hardly any input would get past it.
+ * IGMP messages, read as toptalk does, and the table they keep up to date. An
+ * input is one message; its checksum is corrected first, or hardly any input
+ * would get past it. The table keeps what earlier inputs put in it.
  */
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "igmp.h"
+#include "mcast_table.h"
 
 static volatile uint32_t sink;
 
@@ -18,7 +20,9 @@ static void read_sources(const uint8_t *sources, unsigned int n)
 
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 {
-	struct igmp_msg msg;
+	static struct mcast_table *table;
+	static uint64_t now;
+	struct igmp_msg msg, again;
 	struct igmp_record rec;
 	uint32_t sum = 0;
 	/* A copy of its own, so that ASan sees reads past its end */
@@ -37,7 +41,15 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 		copy[3] = ~sum & 0xFF;
 	}
 
+	if (!table && !(table = mcast_table_new()))
+		abort();
+	now += 100;
 	if (igmp_parse(copy, size, &msg) == 0) {
+		struct in_addr src = { htonl(0x0A000000 | (now / 100 & 0xFF)) };
+
+		again = msg;
+		mcast_table_igmp(table, src, &again, now);
+		mcast_table_expire(table, now);
 		if (msg.version < 1 || msg.version > 3)
 			abort();
 		read_sources(msg.sources, msg.num_sources);

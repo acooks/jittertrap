@@ -10,6 +10,7 @@ TEST_VIDEO_METRICS = test-video-metrics
 TEST_RTSP = test-rtsp-tap
 TEST_PPS = test-pps
 TEST_IGMP = test-igmp
+TEST_MCAST_TABLE = test-mcast-table
 
 # Benchmark targets
 BENCH_DECODE = bench-decode
@@ -22,6 +23,7 @@ SRC = \
  igmp.c \
  intervals.c \
  intervals_user.c \
+ mcast_table.c \
  rtsp_tap.c \
  tcp_rtt.c \
  tcp_window.c \
@@ -33,6 +35,7 @@ HEADERS = \
  decode.h \
  flow.h \
  igmp.h \
+ mcast_table.h \
  intervals.h \
  rtsp_tap.h \
  tcp_flow_key.h \
@@ -88,7 +91,7 @@ LDFLAGS := -lrt -lpthread \
 CFLAGS := -g $(CFLAGS_OPT) -Wall -pedantic -std=c11 $(DEFINES) $(CFLAGS_HARDENED) $(CFLAGS_SANITIZER) $(CFLAGS)
 
 .PHONY: all
-all: $(LIB) $(TEST) $(TEST_RTT) $(TEST_WINDOW) $(TEST_FLOW) $(TEST_FLOW_KEY) $(TEST_VIDEO) $(TEST_VIDEO_METRICS) $(TEST_RTSP) $(TEST_IGMP) $(PROG)
+all: $(LIB) $(TEST) $(TEST_RTT) $(TEST_WINDOW) $(TEST_FLOW) $(TEST_FLOW_KEY) $(TEST_VIDEO) $(TEST_VIDEO_METRICS) $(TEST_RTSP) $(TEST_IGMP) $(TEST_MCAST_TABLE) $(PROG)
 
 %.o: %.c %.h Makefile ../make.config make.config
 	$(COMPILE.c) $(DEFINES) $< -o $@
@@ -139,6 +142,10 @@ $(TEST_RTSP): $(LIB) test_rtsp_tap.c
 $(TEST_IGMP): $(LIB) test_igmp.c
 	@echo Building $(TEST_IGMP)
 	$(CC) -o $(TEST_IGMP) test_igmp.c $(LIB) $(LDLIBS) $(LDFLAGS) $(CFLAGS)
+
+$(TEST_MCAST_TABLE): $(LIB) test_mcast_table.c
+	@echo Building $(TEST_MCAST_TABLE)
+	$(CC) -o $(TEST_MCAST_TABLE) test_mcast_table.c $(LIB) $(LDLIBS) $(LDFLAGS) $(CFLAGS)
 
 $(TEST_PPS): $(LIB) test_pps.c
 	@echo Building $(TEST_PPS)
@@ -197,7 +204,7 @@ bench-test: $(BENCH_REGRESSION)
 	@./$(BENCH_REGRESSION)
 
 .PHONY: test
-test: $(TEST) $(TEST_RTT) $(TEST_WINDOW) $(TEST_FLOW) $(TEST_FLOW_KEY) $(TEST_VIDEO) $(TEST_VIDEO_METRICS) $(TEST_RTSP) $(TEST_IGMP) $(TEST_PPS)
+test: $(TEST) $(TEST_RTT) $(TEST_WINDOW) $(TEST_FLOW) $(TEST_FLOW_KEY) $(TEST_VIDEO) $(TEST_VIDEO_METRICS) $(TEST_RTSP) $(TEST_IGMP) $(TEST_MCAST_TABLE) $(TEST_PPS)
 	@echo "Running RTT unit tests (no root required)..."
 	@./$(TEST_RTT) && echo -e "RTT unit tests OK\n"
 	@echo "Running window unit tests (no root required)..."
@@ -215,6 +222,7 @@ test: $(TEST) $(TEST_RTT) $(TEST_WINDOW) $(TEST_FLOW) $(TEST_FLOW_KEY) $(TEST_VI
 	@echo "Running PPS unit tests (no root required)..."
 	@./$(TEST_PPS) && echo -e "PPS unit tests OK\n"
 	@./$(TEST_IGMP) && echo -e "IGMP unit tests OK\n"
+	@./$(TEST_MCAST_TABLE) && echo -e "Multicast table unit tests OK\n"
 	@echo "Running integration test (needs sudo for promiscuous network access)..."
 	@sudo ./$(TEST) && echo -e "Integration test OK\n"
 
@@ -228,6 +236,6 @@ clang-analyze: clean
 
 .PHONY: clean
 clean:
-	rm $(LIB) $(PROG) $(TEST) $(TEST_RTT) $(TEST_WINDOW) $(TEST_FLOW) $(TEST_FLOW_KEY) $(TEST_VIDEO) $(TEST_VIDEO_METRICS) $(TEST_RTSP) $(TEST_IGMP) $(TEST_PPS) *.o *.a || true
+	rm $(LIB) $(PROG) $(TEST) $(TEST_RTT) $(TEST_WINDOW) $(TEST_FLOW) $(TEST_FLOW_KEY) $(TEST_VIDEO) $(TEST_VIDEO_METRICS) $(TEST_RTSP) $(TEST_IGMP) $(TEST_MCAST_TABLE) $(TEST_PPS) *.o *.a || true
 	rm $(BENCH_DECODE) $(BENCH_MALLOC) $(BENCH_ROTATION) $(BENCH_SORT) $(BENCH_REGRESSION) || true
 	rm *.gcno *.gcov *.gcda || true
