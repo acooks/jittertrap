@@ -115,6 +115,14 @@ test('only what is wanted goes on to the subscribers', () => {
   assert.strictEqual(layout([group('239.1.1.1', 1, ['1.1.1.1'], 0)], 1200).rows[0].received, 0);
 });
 
+test('the rest is unwanted if all of it is', () => {
+  const g = group('239.1.1.1', 7, ['1.1.1.1', '1.1.1.2', '1.1.1.3', '1.1.1.4', '1.1.1.5', '1.1.1.6', '1.1.1.7']);
+  g.senders.forEach((s) => { s.unwanted = true; });
+  assert.strictEqual(layout([g], 1200).rows[0].received, 0);
+  g.senders[6].unwanted = false;
+  assert.ok(layout([g], 1200).rows[0].received > 0);
+});
+
 test('thickness is by the factor', () => {
   assert.strictEqual(thickness(null), 2);
   assert.strictEqual(thickness(1), 2);

@@ -145,7 +145,8 @@
 
     const rows = groups.map((g) => {
       /* Those that sent most in all, as rates vary too much */
-      const streams = [...g.senders].sort((a, b) => b.bytes - a.bytes).slice(0, MAX_SENDERS)
+      const most = [...g.senders].sort((a, b) => b.bytes - a.bytes);
+      const streams = most.slice(0, MAX_SENDERS)
         .sort((a, b) => addrValue(a.addr) - addrValue(b.addr))
         .map((s) => ({ key: s.addr, label: s.addr, bps: s.bps, unwanted: s.unwanted }));
       /* Without a sender, or with none in the message: after all addresses */
@@ -155,7 +156,10 @@
         /* Rounded: it's the small difference of big numbers */
         const bps = g.bps === null ? null
           : Math.max(0, Math.round(streams.reduce((left, s) => left - s.bps, g.bps)));
-        streams.push({ key: 'rest of ' + g.addr, bps, unwanted: !g.total_members,
+        /* Those not in the message may be wanted */
+        const unwanted = !g.total_members || (g.senders.length === g.total_senders &&
+          most.slice(MAX_SENDERS).every((s) => s.unwanted));
+        streams.push({ key: 'rest of ' + g.addr, bps, unwanted,
                        label: streams.length ? rest + ' more' : formatHosts([], rest) });
       }
       streams.sort((a, b) => a.unwanted - b.unwanted); /* what is received on top */

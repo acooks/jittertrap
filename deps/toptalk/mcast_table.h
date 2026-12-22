@@ -58,6 +58,7 @@ struct mcast_sender {
 	struct in_addr addr;
 	uint64_t packets;
 	uint64_t bytes;
+	uint64_t recent_bytes; /* The older, the less they count */
 	uint64_t last_packet;
 };
 
@@ -65,11 +66,12 @@ struct mcast_group {
 	struct in_addr addr;
 	struct mcast_member *members;
 	unsigned int num_members;
-	int members_left_out; /* There was no room for some, at some time */
+	int members_left_out; /* There was no room for some, which may be there */
 	struct mcast_sender *senders;
 	unsigned int num_senders;
 	uint64_t packets; /* of all senders, forgotten ones too */
 	uint64_t bytes;
+	uint64_t recent_bytes; /* as in a sender */
 	struct mcast_group *next; /* in the same hash bucket */
 };
 

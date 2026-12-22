@@ -17,6 +17,7 @@ struct mcast_table {
 	unsigned int num_queriers;
 	uint64_t incomplete_until;
 	uint64_t since;
+	uint64_t faded; /* Until when recent_bytes are */
 };
 
 struct mcast_table *mcast_table_new(uint64_t now)
@@ -24,7 +25,7 @@ struct mcast_table *mcast_table_new(uint64_t now)
 	struct mcast_table *t = calloc(1, sizeof(*t));
 
 	if (t)
-		t->since = now;
+		t->since = t->faded = now;
 	return t;
 }
 
@@ -412,6 +413,7 @@ void mcast_table_data(struct mcast_table *t, struct in_addr src,
 		return;
 	g->packets++;
 	g->bytes += bytes;
+	g->recent_bytes += bytes;
 	for (unsigned int i = 0; i < g->num_senders && !s; i++) {
 		if (g->senders[i].addr.s_addr == src.s_addr)
 			s = &g->senders[i];
@@ -431,6 +433,7 @@ void mcast_table_data(struct mcast_table *t, struct in_addr src,
 	}
 	s->packets++;
 	s->bytes += bytes;
+	s->recent_bytes += bytes;
 	s->last_packet = now;
 }
 
@@ -450,8 +453,29 @@ static void expire_group(struct mcast_group *g, uint64_t now)
 	}
 }
 
+/* An eighth less each second */
+static uint64_t fade(uint64_t bytes, uint64_t seconds)
+{
+	if (seconds > 300)
+		return 0;
+	while (bytes && seconds--)
+		bytes -= (bytes + 7) / 8;
+	return bytes;
+}
+
+static void fade_group(struct mcast_group *g, uint64_t seconds)
+{
+	g->recent_bytes = fade(g->recent_bytes, seconds);
+	for (unsigned int i = 0; i < g->num_senders; i++)
+		g->senders[i].recent_bytes =
+		    fade(g->senders[i].recent_bytes, seconds);
+}
+
 void mcast_table_expire(struct mcast_table *t, uint64_t now)
 {
+	uint64_t seconds = (now - t->faded) / 1000;
+
+	t->faded += seconds * 1000;
 	for (int i = 0; i < NUM_BUCKETS; i++) {
 		struct mcast_group **link = &t->buckets[i];
 
@@ -459,6 +483,10 @@ void mcast_table_expire(struct mcast_table *t, uint64_t now)
 			struct mcast_group *g = *link;
 
 			expire_group(g, now);
+			fade_group(g, seconds);
+			/* Those left out would have expired too */
+			if (!mcast_table_is_incomplete(t, now))
+				g->members_left_out = 0;
 			if (g->num_members || g->num_senders) {
 				link = &g->next;
 				continue;

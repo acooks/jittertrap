@@ -148,11 +148,35 @@ static void test_unwanted(void)
 	mcast_table_free(t);
 }
 
+/* What was sent long ago counts for little */
+static void test_recent(void)
+{
+	struct mcast_table *t = mcast_table_new(500);
+	char last[INET_ADDRSTRLEN] = "239.0.255.255";
+
+	for (uint32_t g = 0; g < 200; g++) {
+		join(t, 0x0A000001, 0xEF000000 + g);
+		mcast_table_data(t, ip(0x0A000002), ip(0xEF000000 + g), 1000000, 1000);
+	}
+	mcast_table_expire(t, 25000);
+	join(t, 0x0A000001, 0xEF00FFFF);
+	mcast_table_data(t, ip(0x0A000002), ip(0xEF00FFFF), 100000, 25000);
+	/* Its second sender sends most */
+	mcast_table_data(t, ip(0x0A000003), ip(0xEF00FFFF), 200000, 25000);
+	mcast_msg_fill(&m, t, 25000);
+	assert(m.total_groups == 201 && m.num_groups < 200);
+	assert(!strcmp(m.groups[m.num_groups - 1].addr, last));
+	assert(!strcmp(m.senders[m.num_senders - 1].addr, "10.0.0.3") ||
+	       !strcmp(m.senders[m.num_senders - 2].addr, "10.0.0.3"));
+	mcast_table_free(t);
+}
+
 int main(void)
 {
 	test_one();
 	test_choice();
 	test_unwanted();
+	test_recent();
 	test_full();
 	printf("test-mcast-msg: all tests passed\n");
 	return 0;
