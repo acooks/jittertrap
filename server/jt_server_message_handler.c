@@ -6,6 +6,7 @@
 #include <errno.h>
 #include <limits.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <inttypes.h>
 #include <string.h>
 #include <stdio.h>
@@ -39,7 +40,7 @@
 
 /* Limits on client-supplied impairment and pcap settings. Comfortably
  * above what the UI offers, low enough to keep the arithmetic and the
- * websocket thread's post-trigger wait bounded. */
+ * post-trigger wait bounded. */
 #define NETEM_MAX_DELAY_MS 60000
 #define NETEM_MAX_LOSS 1000		/* 0.1% units, i.e. 100% */
 #define PCAP_MAX_DURATION_SEC 3600
@@ -69,6 +70,27 @@ unsigned long tt_consumer_id;
  * concurrently. */
 static pthread_mutex_t iface_switch_mutex = PTHREAD_MUTEX_INITIALIZER;
 
+#ifndef DISABLE_IMPAIRMENTS
+static int netem_msg_is_valid(const struct jt_msg_netem_params *p1)
+{
+	if (!is_iface_allowed(p1->iface)) {
+		syslog(LOG_WARNING,
+		       "ignoring set_netem for iface [%s]: not in allowed list [%s]\n",
+		       p1->iface, get_allowed_ifaces());
+		return 0;
+	}
+	/* delay/jitter in ms, loss in 0.1% units (unpacker guarantees >= 0) */
+	if (p1->delay > NETEM_MAX_DELAY_MS || p1->jitter > NETEM_MAX_DELAY_MS ||
+	    p1->loss > NETEM_MAX_LOSS) {
+		syslog(LOG_WARNING,
+		       "ignoring set_netem: out of range delay=%d jitter=%d loss=%d\n",
+		       p1->delay, p1->jitter, p1->loss);
+		return 0;
+	}
+	return 1;
+}
+#endif
+
 static int set_netem(void *data)
 {
 #ifdef DISABLE_IMPAIRMENTS
@@ -79,20 +101,8 @@ static int set_netem(void *data)
 #else
 	struct jt_msg_netem_params *p1 = data;
 
-	if (!is_iface_allowed(p1->iface)) {
-		syslog(LOG_WARNING,
-		       "ignoring set_netem for iface [%s]: not in allowed list [%s]\n",
-		       p1->iface, get_allowed_ifaces());
+	if (!netem_msg_is_valid(p1))
 		return -1;
-	}
-	/* delay/jitter in ms, loss in 0.1% units (unpacker guarantees >= 0) */
-	if (p1->delay > NETEM_MAX_DELAY_MS || p1->jitter > NETEM_MAX_DELAY_MS ||
-	    p1->loss > NETEM_MAX_LOSS) {
-		syslog(LOG_WARNING,
-		       "ignoring set_netem: out of range delay=%d jitter=%d loss=%d\n",
-		       p1->delay, p1->jitter, p1->loss);
-		return -1;
-	}
 
 	struct netem_params p2 = {
 		.delay = p1->delay,
@@ -471,7 +481,7 @@ static int set_pcap_config(void *data)
 	struct pcap_buf_config buf_cfg;
 
 	/* Client input is untrusted. duration_sec is a divisor in the pcap
-	 * buffer, post_trigger_sec bounds a wait on the websocket thread,
+	 * buffer, post_trigger_sec bounds how long a capture takes,
 	 * and max_memory_mb is allocated up front. */
 	if (cfg->duration_sec == 0 || cfg->duration_sec > PCAP_MAX_DURATION_SEC ||
 	    cfg->pre_trigger_sec > cfg->duration_sec ||
@@ -526,6 +536,34 @@ static int set_pcap_config(void *data)
 #endif
 }
 
+/* Set while a capture is being taken: from its trigger until its file is
+ * written and announced. The websocket thread sets it. */
+static atomic_int capturing;
+
+#ifndef DISABLE_PCAP
+/* Wait for the post-trigger packets and write the file. A thread of its own,
+ * because the websocket thread serves every client. */
+static void *capture_run(void *unused)
+{
+	struct pcap_buf_trigger_result result;
+
+	(void)unused;
+	while (!pcap_buf_post_trigger_complete()) {
+		usleep(100000); /* 100ms */
+	}
+
+	if (pcap_buf_write_file(&result))
+		syslog(LOG_ERR, "PCAP file write failed\n");
+	else
+		jt_srv_send_pcap_ready(&result);
+	jt_srv_send_pcap_status();
+
+	atomic_store(&capturing, 0);
+	wake_service_loop(); /* for jt_srv_handle_deferred */
+	return NULL;
+}
+#endif
+
 static int trigger_pcap(void *data)
 {
 #ifdef DISABLE_PCAP
@@ -535,7 +573,7 @@ static int trigger_pcap(void *data)
 	return 0;
 #else
 	struct jt_msg_pcap_trigger *trigger = data;
-	struct pcap_buf_trigger_result result;
+	pthread_t thread;
 	int err;
 
 	syslog(LOG_INFO, "PCAP trigger requested: %s\n", trigger->reason);
@@ -547,24 +585,148 @@ static int trigger_pcap(void *data)
 		return -1;
 	}
 
-	/* Wait for post-trigger period if configured */
-	while (!pcap_buf_post_trigger_complete()) {
-		usleep(100000); /* 100ms */
+	atomic_store(&capturing, 1);
+	if (pthread_create(&thread, NULL, capture_run, NULL)) {
+		syslog(LOG_ERR, "can't start a thread for the capture\n");
+		capture_run(NULL); /* the clients have to wait for it */
+		return 0;
 	}
-
-	/* Write the pcap file */
-	err = pcap_buf_write_file(&result);
-	if (err) {
-		syslog(LOG_ERR, "PCAP file write failed\n");
-		return -1;
-	}
-
-	/* Send ready notification to client */
-	jt_srv_send_pcap_ready(&result);
-	jt_srv_send_pcap_status();
+	pthread_setname_np(thread, "jt-pcap-write");
+	pthread_detach(thread);
 
 	return 0;
 #endif
+}
+
+/*
+ * Messages that would disturb the capture being taken (an interface switch
+ * empties the buffer), and those that came after them, wait here until it is
+ * done; then jt_srv_handle_deferred handles them in order. Only the websocket
+ * thread uses this.
+ */
+#define MAX_DEFERRED 64
+
+static struct {
+	int msg_type;
+	void *data;
+} deferred[MAX_DEFERRED];
+static int num_deferred;
+
+/* Whether the last one waiting of this type says the same. Every browser
+ * sends the same settings after an interface switch. */
+static int is_repeat(int msg_type, const void *data)
+{
+	for (int i = num_deferred - 1; i >= 0; i--) {
+		if (deferred[i].msg_type != msg_type)
+			continue;
+		if (msg_type == JT_MSG_PCAP_CONFIG_V1)
+			return !memcmp(deferred[i].data, data,
+			               sizeof(struct jt_msg_pcap_config));
+		if (msg_type == JT_MSG_SELECT_IFACE_V1)
+			return !strcmp(deferred[i].data, data);
+		return 0;
+	}
+	return 0;
+}
+
+#ifndef DISABLE_IMPAIRMENTS
+/* Let a set_netem take the place of one that is waiting for the same
+ * interface, if no switch or capture is to come between them. Impairment
+ * programs send many. */
+static int replace_netem(const struct jt_msg_netem_params *p1)
+{
+	for (int i = num_deferred - 1; i >= 0; i--) {
+		struct jt_msg_netem_params *waiting = deferred[i].data;
+
+		if (deferred[i].msg_type == JT_MSG_SELECT_IFACE_V1 ||
+		    deferred[i].msg_type == JT_MSG_PCAP_TRIGGER_V1)
+			return 0;
+		if (deferred[i].msg_type == JT_MSG_SET_NETEM_V1 &&
+		    !strcmp(waiting->iface, p1->iface)) {
+			*waiting = *p1;
+			return 1;
+		}
+	}
+	return 0;
+}
+#endif
+
+/* Returns 1 if the message was taken: it waits, or there's no need for it */
+static int defer_msg(int msg_type, void *data)
+{
+	if (!atomic_load(&capturing) && !num_deferred)
+		return 0;
+
+	switch (msg_type) {
+	case JT_MSG_SET_NETEM_V1:
+#ifdef DISABLE_IMPAIRMENTS
+		return 0;
+#else
+		/* Harmless to a capture, but not to go before a switch */
+		if (!num_deferred || !netem_msg_is_valid(data))
+			return 0;
+		if (replace_netem(data)) {
+			jt_messages[msg_type].free(data);
+			return 1;
+		}
+		break;
+#endif
+	case JT_MSG_PCAP_TRIGGER_V1:
+		/* Every client is sent the capture already on its way. Once
+		 * its file is being written, it's too late to be in it. */
+		if (num_deferred
+		        ? deferred[num_deferred - 1].msg_type == msg_type
+		        : pcap_buf_get_state() == PCAP_BUF_STATE_TRIGGERED) {
+			syslog(LOG_INFO, "PCAP trigger ignored: already "
+			       "taking a capture\n");
+			jt_messages[msg_type].free(data);
+			return 1;
+		}
+		break;
+	case JT_MSG_SELECT_IFACE_V1:
+	case JT_MSG_PCAP_CONFIG_V1:
+		break;
+	default:
+		return 0;
+	}
+
+	if (is_repeat(msg_type, data)) {
+		jt_messages[msg_type].free(data);
+	} else if (num_deferred == MAX_DEFERRED) {
+		syslog(LOG_WARNING, "[%s] ignored: too many are waiting for "
+		       "the capture\n", jt_messages[msg_type].key);
+		jt_messages[msg_type].free(data);
+	} else {
+		deferred[num_deferred].msg_type = msg_type;
+		deferred[num_deferred++].data = data;
+	}
+	return 1;
+}
+
+void jt_srv_handle_deferred(void)
+{
+	while (num_deferred && !atomic_load(&capturing)) {
+		int msg_type = deferred[0].msg_type;
+		void *data = deferred[0].data;
+
+		memmove(deferred, deferred + 1,
+		        --num_deferred * sizeof(deferred[0]));
+		switch (msg_type) {
+		case JT_MSG_SELECT_IFACE_V1:
+			select_iface(data);
+			break;
+		case JT_MSG_SET_NETEM_V1:
+			set_netem(data);
+			break;
+		case JT_MSG_PCAP_CONFIG_V1:
+			set_pcap_config(data);
+			break;
+		case JT_MSG_PCAP_TRIGGER_V1:
+			trigger_pcap(data);
+			break;
+		}
+		jt_messages[msg_type].free(data);
+	}
 }
 
 /* ========== WebRTC handlers ========== */
@@ -1024,6 +1186,9 @@ static int jt_msg_handler(char *in_unsafe, int len, const int *msg_type_arr,
 		jt_messages[*msg_type].free(data);
 		return -1;
 	}
+
+	if (defer_msg(*msg_type, data))
+		return 0;
 
 	switch (*msg_type) {
 	case JT_MSG_SELECT_IFACE_V1:
