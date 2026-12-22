@@ -264,6 +264,8 @@ static void test_forged_queries(void)
 		ask(addr, 2, "0.0.0.0", 10000, 0, 0, i * SEC);
 	}
 	assert(mcast_table_querier(t)->addr.s_addr == ip("10.0.0.1").s_addr);
+	/* It's about groups, not queriers */
+	assert(!mcast_table_is_incomplete(t, 120 * SEC));
 }
 
 /* Presumed by the timers there were when it reported */
@@ -330,7 +332,10 @@ static void test_limits(void)
 	assert(g->num_senders == MCAST_MAX_SENDERS);
 	assert(member("239.1.0.1", B)->num_sources == MCAST_MAX_SOURCES);
 	assert(member("239.1.0.1", B)->more_sources);
-	assert(mcast_table_dropped(t) > 0);
+	/* Until those left out would have expired: by the timers of the
+	 * querier, the last one having come after they did */
+	assert(mcast_table_is_incomplete(t, 200 * SEC));
+	assert(!mcast_table_is_incomplete(t, 300 * SEC));
 	mcast_table_expire(t, 1000 * SEC);
 	assert(mcast_table_num_groups(t) == 0 && !mcast_table_next(t, NULL));
 }

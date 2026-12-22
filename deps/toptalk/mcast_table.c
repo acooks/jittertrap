@@ -15,7 +15,7 @@ struct mcast_table {
 	unsigned int num_groups;
 	struct mcast_querier queriers[MCAST_MAX_QUERIERS];
 	unsigned int num_queriers;
-	uint64_t dropped;
+	uint64_t incomplete_until;
 	uint64_t since;
 };
 
@@ -78,8 +78,13 @@ const struct mcast_group *mcast_table_find(const struct mcast_table *t,
 	return find_group(t, group);
 }
 
+static void no_room(struct mcast_table *t, uint64_t now)
+{
+	t->incomplete_until = now + mcast_table_membership_ms(t);
+}
+
 static struct mcast_group *get_group(struct mcast_table *t,
-                                     struct in_addr group)
+                                     struct in_addr group, uint64_t now)
 {
 	struct mcast_group *g = find_group(t, group);
 	unsigned int bucket = bucket_of(group);
@@ -89,7 +94,7 @@ static struct mcast_group *get_group(struct mcast_table *t,
 	if (t->num_groups < MCAST_MAX_GROUPS)
 		g = calloc(1, sizeof(*g));
 	if (!g) {
-		t->dropped++;
+		no_room(t, now);
 		return NULL;
 	}
 	g->addr = group;
@@ -162,13 +167,13 @@ static struct mcast_member *find_member(struct mcast_group *g,
 
 static struct mcast_member *add_member(struct mcast_table *t,
                                        struct mcast_group *g,
-                                       struct in_addr addr)
+                                       struct in_addr addr, uint64_t now)
 {
 	void *members = g->members;
 	struct mcast_member *m;
 
 	if (!grow(&members, g->num_members, MCAST_MAX_MEMBERS, sizeof(*m))) {
-		t->dropped++;
+		no_room(t, now);
 		return NULL;
 	}
 	g->members = members;
@@ -223,7 +228,7 @@ static void heard_from(const struct mcast_table *t, struct mcast_member *m,
 static void old_report(struct mcast_table *t, struct in_addr src,
                        const struct igmp_msg *msg, uint64_t now)
 {
-	struct mcast_group *g = get_group(t, msg->group);
+	struct mcast_group *g = get_group(t, msg->group, now);
 	int all_quiet = asked_in_older(t);
 	uint64_t expires = now + mcast_table_membership_ms(t);
 	struct mcast_member *m;
@@ -232,7 +237,7 @@ static void old_report(struct mcast_table *t, struct in_addr src,
 		return;
 	m = find_member(g, src);
 	if (!m)
-		m = add_member(t, g, src);
+		m = add_member(t, g, src, now);
 	if (m) {
 		m->exclude = 1;
 		m->num_sources = m->more_sources = 0;
@@ -259,8 +264,8 @@ static void v3_record(struct mcast_table *t, struct in_addr src,
 		    ((rec->type == IGMP_IS_INCLUDE ||
 		      rec->type == IGMP_TO_INCLUDE) && !rec->num_sources))
 			return;
-		g = get_group(t, rec->group);
-		m = g ? add_member(t, g, src) : NULL;
+		g = get_group(t, rec->group, now);
+		m = g ? add_member(t, g, src, now) : NULL;
 		if (!m)
 			return;
 	}
@@ -309,8 +314,6 @@ static struct mcast_querier *get_querier(struct mcast_table *t,
 	}
 	if (t->num_queriers < MCAST_MAX_QUERIERS)
 		q = &t->queriers[t->num_queriers++];
-	else
-		t->dropped++;
 	memset(q, 0, sizeof(*q));
 	q->addr = addr;
 	return q;
@@ -398,7 +401,7 @@ void mcast_table_igmp(struct mcast_table *t, struct in_addr src,
 void mcast_table_data(struct mcast_table *t, struct in_addr src,
                       struct in_addr group, uint32_t bytes, uint64_t now)
 {
-	struct mcast_group *g = get_group(t, group);
+	struct mcast_group *g = get_group(t, group, now);
 	struct mcast_sender *s = NULL;
 
 	if (!g)
@@ -413,7 +416,7 @@ void mcast_table_data(struct mcast_table *t, struct in_addr src,
 
 		if (!grow(&senders, g->num_senders, MCAST_MAX_SENDERS,
 		          sizeof(*s))) {
-			t->dropped++;
+			no_room(t, now);
 			return;
 		}
 		g->senders = senders;
@@ -534,7 +537,7 @@ int mcast_member_is_presumed(const struct mcast_member *m, uint64_t now)
 	return now >= m->presumed_from;
 }
 
-uint64_t mcast_table_dropped(const struct mcast_table *t)
+int mcast_table_is_incomplete(const struct mcast_table *t, uint64_t now)
 {
-	return t->dropped;
+	return now < t->incomplete_until;
 }

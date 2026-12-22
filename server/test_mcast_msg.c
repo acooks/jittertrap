@@ -42,6 +42,7 @@ static void test_one(void)
 
 	mcast_msg_fill(&m, t, 61000);
 	assert(m.time_ms == 61000 && m.since_ms == 500);
+	assert(!m.incomplete);
 	assert(m.capturing && m.total_groups == 2 && m.num_groups == 2);
 	assert(m.num_queriers == 1 && m.queriers[0].in_charge);
 	assert(m.queriers[0].seen_gap_s == 60);

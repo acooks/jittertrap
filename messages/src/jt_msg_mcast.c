@@ -10,7 +10,7 @@
 static const char *jt_mcast_test_msg =
     "{\"msg\":\"mcast\",\"p\":{\"capturing\":true,"
     "\"time_ms\":86400000,\"since_ms\":80000000,\"total_groups\":3,"
-    "\"dropped\":0,\"queriers\":[{\"addr\":\"10.0.0.1\",\"version\":3,"
+    "\"incomplete\":true,\"queriers\":[{\"addr\":\"10.0.0.1\",\"version\":3,"
     "\"in_charge\":true,\"interval_s\":125,\"seen_gap_s\":124}],"
     "\"groups\":["
     "{\"addr\":\"232.1.1.1\",\"total_members\":1,\"total_senders\":0,"
@@ -182,7 +182,7 @@ int jt_mcast_unpacker(json_t *root, void **data)
 	    get_int64(p, "time_ms", &m->time_ms) ||
 	    get_int64(p, "since_ms", &m->since_ms) ||
 	    get_int(p, "total_groups", &m->total_groups) ||
-	    get_int64(p, "dropped", &m->dropped) ||
+	    get_bool(p, "incomplete", &m->incomplete) ||
 	    !json_is_array(queriers) || !json_is_array(groups))
 		goto unpack_fail;
 	json_array_foreach(queriers, i, v) {
@@ -269,13 +269,13 @@ int jt_mcast_packer(void *data, char **out)
 		members += g->num_members;
 		senders += g->num_senders;
 	}
-	msg = json_pack("{s:s, s:{s:b, s:I, s:I, s:i, s:I, s:o, s:o}}",
+	msg = json_pack("{s:s, s:{s:b, s:I, s:I, s:i, s:b, s:o, s:o}}",
 	                "msg", jt_messages[JT_MSG_MCAST_V1].key, "p",
 	                "capturing", m->capturing,
 	                "time_ms", (json_int_t)m->time_ms,
 	                "since_ms", (json_int_t)m->since_ms,
 	                "total_groups", m->total_groups,
-	                "dropped", (json_int_t)m->dropped,
+	                "incomplete", m->incomplete,
 	                "queriers", queriers, "groups", groups);
 	*out = msg ? json_dumps(msg, JSON_COMPACT) : NULL;
 	json_decref(msg);

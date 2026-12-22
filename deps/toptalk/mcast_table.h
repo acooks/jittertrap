@@ -16,8 +16,8 @@
  * answers keeps the others alive too. Some may be gone: see
  * mcast_member_is_presumed.
  *
- * What comes from the network is limited in number, and counted in dropped
- * when there is no room. Not thread-safe. Times are in ms, from any clock that
+ * What comes from the network is limited in number: when there is no room, see
+ * mcast_table_is_incomplete. Not thread-safe. Times are in ms, from any clock that
  * doesn't go back.
  */
 
@@ -123,7 +123,8 @@ int mcast_member_is_presumed(const struct mcast_member *m, uint64_t now);
 /* When it was made: nothing from before is in it */
 uint64_t mcast_table_since(const struct mcast_table *t);
 
-/* Groups, hosts and so on there was no room for */
-uint64_t mcast_table_dropped(const struct mcast_table *t);
+/* Whether there may be groups, members or senders that aren't in the table, as
+ * there was no room: until a subscription left out would have expired */
+int mcast_table_is_incomplete(const struct mcast_table *t, uint64_t now);
 
 #endif

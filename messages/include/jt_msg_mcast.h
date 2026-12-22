@@ -58,7 +58,7 @@ struct jt_msg_mcast {
 	int64_t time_ms;   /* When this was so, by a clock of the server */
 	int64_t since_ms;  /* ...and when the capture began: counts are from there */
 	int total_groups;
-	int64_t dropped;   /* What the server had no room for, since it began */
+	int incomplete;    /* There may be more, that the server has no room for */
 	int num_queriers;
 	int num_groups;
 	int num_members;

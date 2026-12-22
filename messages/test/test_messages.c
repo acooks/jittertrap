@@ -226,7 +226,6 @@ static void test_mcast_max_size(void)
 
 	m.total_groups = INT_MAX;
 	m.time_ms = m.since_ms = INT64_MAX;
-	m.dropped = INT64_MAX;
 	m.num_queriers = JT_MCAST_MAX_QUERIERS;
 	m.num_groups = JT_MCAST_MAX_GROUPS;
 	m.num_members = JT_MCAST_MAX_MEMBERS;

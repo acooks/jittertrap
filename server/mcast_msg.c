@@ -134,7 +134,7 @@ void mcast_msg_fill(struct jt_msg_mcast *m, const struct mcast_table *t,
 	m->capturing = 1;
 	m->time_ms = (int64_t)now;
 	m->since_ms = (int64_t)mcast_table_since(t);
-	m->dropped = (int64_t)mcast_table_dropped(t);
+	m->incomplete = mcast_table_is_incomplete(t, now);
 
 	queriers = mcast_table_queriers(t, &n);
 	m->num_queriers = min((int)n, JT_MCAST_MAX_QUERIERS);

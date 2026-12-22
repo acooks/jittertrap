@@ -165,7 +165,7 @@
     $('#mcast-count').text(p.total_groups);
     $('#mcast-table').toggle(p.groups.length > 0);
     $('#mcast-none').toggle(p.groups.length === 0);
-    $('#mcast-dropped').toggle(p.dropped > 0);
+    $('#mcast-incomplete').toggle(p.incomplete);
     $('#mcast-more').toggle(p.total_groups > p.groups.length)
       .text('and ' + (p.total_groups - p.groups.length) + ' more groups');
 
