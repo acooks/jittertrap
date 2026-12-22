@@ -35,8 +35,9 @@
 #define MCAST_DEFAULT_INTERVAL_SEC 125
 #define MCAST_DEFAULT_MAX_RESP_MS 10000
 
-/* No subscription or querier lasts longer than this without being heard from:
- * a forged query could otherwise make it days */
+/* How long a subscription or querier lasts without being heard from is at least
+ * and at most this: a forged query could otherwise make it a second, or days */
+#define MCAST_MIN_LIFETIME_MS 10000
 #define MCAST_MAX_LIFETIME_MS 3600000
 
 /* The least time to answer a query about a group */
@@ -47,10 +48,11 @@ struct mcast_member {
 	uint8_t version;       /* of the IGMP it speaks */
 	uint8_t exclude;       /* Wants every source but these; else only these */
 	uint8_t num_sources;
-	uint16_t more_sources; /* How many there was no room for; roughly */
+	uint8_t more_sources;  /* There were some there was no room for */
 	struct in_addr sources[MCAST_MAX_SOURCES];
 	uint64_t last_report;
-	uint64_t expires;
+	uint64_t presumed_from; /* When its own last report runs out */
+	uint64_t expires;       /* Later, if others reported since */
 };
 
 struct mcast_sender {
@@ -110,13 +112,13 @@ const struct mcast_querier *mcast_table_queriers(const struct mcast_table *t,
  * (RFC 2236). Not 0.0.0.0, which some switches ask from. NULL if none. */
 const struct mcast_querier *mcast_table_querier(const struct mcast_table *t);
 
-/* How long a subscription lasts without a new report */
+/* How long a subscription lasts without a new report. If there are several
+ * queriers, by the one that allows the most: another may be a forged one. */
 uint64_t mcast_table_membership_ms(const struct mcast_table *t);
 
-/* Whether the member hasn't reported for that long, but is still listed because
- * another did: it may be keeping quiet, or be gone */
-int mcast_member_is_presumed(const struct mcast_table *t,
-                             const struct mcast_member *m, uint64_t now);
+/* Whether the member's own report has run out, but it's still listed because
+ * another reported: it may be keeping quiet, or be gone */
+int mcast_member_is_presumed(const struct mcast_member *m, uint64_t now);
 
 /* Groups, hosts and so on there was no room for */
 uint64_t mcast_table_dropped(const struct mcast_table *t);

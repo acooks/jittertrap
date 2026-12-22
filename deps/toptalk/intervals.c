@@ -123,7 +123,31 @@ static struct rtsp_tap_state g_rtsp_tap;
  * be cancelled, so nothing done with the lock held may be a cancellation
  * point: it would never be unlocked. */
 static struct mcast_table *mcast;
-static pthread_mutex_t mcast_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t mcast_mutex;
+static pthread_once_t mcast_mutex_once = PTHREAD_ONCE_INIT;
+
+/* While the capture thread waits for a reader, the reader runs at its priority:
+ * or other threads could keep the reader, and so the capture, from running */
+static void mcast_mutex_init(void)
+{
+	pthread_mutexattr_t attr;
+
+	pthread_mutexattr_init(&attr);
+	pthread_mutexattr_setprotocol(&attr, PTHREAD_PRIO_INHERIT);
+	pthread_mutex_init(&mcast_mutex, &attr);
+	pthread_mutexattr_destroy(&attr);
+}
+
+static void mcast_lock(void)
+{
+	pthread_once(&mcast_mutex_once, mcast_mutex_init);
+	pthread_mutex_lock(&mcast_mutex);
+}
+
+static void mcast_unlock(void)
+{
+	pthread_mutex_unlock(&mcast_mutex);
+}
 
 /* Optional packet capture callback - set by server if needed */
 static void (*pcap_store_callback)(const struct pcap_pkthdr *, const uint8_t *) = NULL;
@@ -1417,10 +1441,10 @@ static void mcast_reset(struct mcast_table *t)
 {
 	struct mcast_table *old;
 
-	pthread_mutex_lock(&mcast_lock);
+	mcast_lock();
 	old = mcast;
 	mcast = t;
-	pthread_mutex_unlock(&mcast_lock);
+	mcast_unlock();
 	mcast_table_free(old);
 }
 
@@ -1655,20 +1679,29 @@ static void track_multicast(const struct flow_pkt *pkt, const uint8_t *wirebits)
 	                           &msg)))
 		return;
 
-	pthread_mutex_lock(&mcast_lock);
+	mcast_lock();
 	if (mcast && is_igmp)
 		mcast_table_igmp(mcast, f->src_ip, &msg, mcast_now_ms());
 	else if (mcast)
 		mcast_table_data(mcast, f->src_ip, f->dst_ip,
 		                 pkt->flow_rec.bytes, mcast_now_ms());
-	pthread_mutex_unlock(&mcast_lock);
+	mcast_unlock();
+}
+
+/* Regularly, or what has expired takes up the room when nobody reads it */
+static void mcast_expire(void)
+{
+	mcast_lock();
+	if (mcast)
+		mcast_table_expire(mcast, mcast_now_ms());
+	mcast_unlock();
 }
 
 int tt_mcast_read(tt_mcast_reader fn, void *data)
 {
 	int ret = -1;
 
-	pthread_mutex_lock(&mcast_lock);
+	mcast_lock();
 	if (mcast) {
 		uint64_t now = mcast_now_ms();
 
@@ -1676,7 +1709,7 @@ int tt_mcast_read(tt_mcast_reader fn, void *data)
 		fn(mcast, now, data);
 		ret = 0;
 	}
-	pthread_mutex_unlock(&mcast_lock);
+	mcast_unlock();
 	return ret;
 }
 
@@ -2037,6 +2070,7 @@ void *tt_intervals_run(void *p)
 	 * 500us total is 1000pkts.
 	 */
 	int cnt, max = 1000;
+	unsigned int tick = 0;
 
 	while (1) {
 		deadline = ts_add(deadline, interval);
@@ -2062,6 +2096,8 @@ void *tt_intervals_run(void *p)
 			 * get the errors out of this thread. */
 			ti->decode_errors++;
 		}
+		if (++tick % 1000 == 0) /* once a second */
+			mcast_expire();
 		clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &deadline, NULL);
 	}
 
@@ -2114,7 +2150,8 @@ int tt_intervals_init(struct tt_thread_info *ti)
 	atomic_store(&ti->t5_write_idx, 0);
 
 	ti->priv = calloc(1, sizeof(struct tt_thread_private));
-	if (!ti->priv) { return 1; }
+	if (!ti->priv)
+		goto cleanup;
 
 	err = init_pcap(&(ti->dev), &(ti->priv->pi));
 	if (err)
@@ -2125,6 +2162,7 @@ int tt_intervals_init(struct tt_thread_info *ti)
 	return 0;
 
 cleanup:
+	mcast_reset(NULL); /* nothing is being captured */
 	free(ti->priv);
 	ti->priv = NULL;
 	return 1;

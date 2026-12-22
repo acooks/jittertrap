@@ -174,10 +174,10 @@ static void test_quiet_hosts(void)
 	v3(A, IGMP_IS_EXCLUDE, G, NULL, 0);
 	ask("10.0.0.9", 2, "0.0.0.0", 10000, 0, 0, 200 * SEC);
 	old(B, IGMP_REPORT, 2, G, 205 * SEC);
-	assert(!mcast_member_is_presumed(t, member(G, A), 205 * SEC));
+	assert(!mcast_member_is_presumed(member(G, A), 205 * SEC));
 	mcast_table_expire(t, 300 * SEC);
-	assert(mcast_member_is_presumed(t, member(G, A), 300 * SEC));
-	assert(!mcast_member_is_presumed(t, member(G, B), 300 * SEC));
+	assert(mcast_member_is_presumed(member(G, A), 300 * SEC));
+	assert(!mcast_member_is_presumed(member(G, B), 300 * SEC));
 
 	/* A v1 host doesn't answer queries about a group */
 	old("10.0.0.3", IGMP_REPORT, 1, G, 300 * SEC);
@@ -222,19 +222,69 @@ static void test_odd_queries(void)
 	assert(n == 0);
 }
 
-/* More sources than there is room for, one by one, and none again */
+/* More sources than there is room for. Each change is sent twice, as v3 does. */
 static void test_many_sources(void)
 {
 	char addr[INET_ADDRSTRLEN];
 
 	for (int i = 0; i < 40; i++) {
-		snprintf(addr, sizeof(addr), "1.1.1.%d", i % 20);
-		v3(A, i < 20 ? IGMP_ALLOW_NEW : IGMP_BLOCK_OLD, "232.1.1.1",
-		   addr, 0);
-		if (i == 19)
-			assert(member("232.1.1.1", A)->more_sources == 4);
-		assert(!member("232.1.1.1", A) == (i == 39));
+		snprintf(addr, sizeof(addr), "1.1.1.%d", i / 2);
+		v3(A, IGMP_ALLOW_NEW, G, addr, 0);
 	}
+	/* It blocks all those there was room for, but wants the others */
+	for (int i = 0; i < 2 * MCAST_MAX_SOURCES; i++) {
+		snprintf(addr, sizeof(addr), "1.1.1.%d", i / 2);
+		v3(A, IGMP_BLOCK_OLD, G, addr, 10 * SEC);
+	}
+	assert(member(G, A)->num_sources == 0 && member(G, A)->more_sources);
+	/* That may also have been all: it doesn't last longer for it */
+	assert(member(G, A)->expires == DEFAULT_MEMBERSHIP);
+	v3(A, IGMP_TO_INCLUDE, G, NULL, 11 * SEC);
+	assert(!member(G, A));
+}
+
+/* One forged query doesn't make members or the real querier go away */
+static void test_forged_queries(void)
+{
+	char addr[INET_ADDRSTRLEN];
+
+	ask("10.0.0.9", 2, "0.0.0.0", 10000, 0, 0, 0);
+	ask("10.0.0.1", 3, "0.0.0.0", 100, 1, 1, 1 * SEC);
+	v3(A, IGMP_IS_EXCLUDE, G, NULL, 1 * SEC);
+	assert(member(G, A)->expires == 1 * SEC + DEFAULT_MEMBERSHIP);
+	/* Also when it's the only one there is */
+	mcast_table_free(t);
+	t = mcast_table_new();
+	ask("10.0.0.1", 3, "0.0.0.0", 100, 1, 1, 1 * SEC);
+	assert(mcast_table_membership_ms(t) == MCAST_MIN_LIFETIME_MS);
+
+	ask("10.0.0.1", 2, "0.0.0.0", 10000, 0, 0, 2 * SEC);
+	for (int i = 101; i < 120; i++) {
+		snprintf(addr, sizeof(addr), "10.0.0.%d", i);
+		ask(addr, 2, "0.0.0.0", 10000, 0, 0, i * SEC);
+	}
+	assert(mcast_table_querier(t)->addr.s_addr == ip("10.0.0.1").s_addr);
+}
+
+/* Presumed by the timers there were when it reported */
+static void test_presumed_by_own_timers(void)
+{
+	ask("10.0.0.9", 3, "0.0.0.0", 10000, 2, 300, 0);
+	old(A, IGMP_REPORT, 2, G, 0); /* until 610 s */
+	mcast_table_expire(t, 606 * SEC); /* the querier is gone */
+	assert(!mcast_table_querier(t));
+	assert(!mcast_member_is_presumed(member(G, A), 606 * SEC));
+	assert(mcast_member_is_presumed(member(G, A), 610 * SEC));
+
+	/* A v1 host only presumed to be there doesn't keep the others */
+	old("10.0.0.3", IGMP_REPORT, 1, G, 606 * SEC);
+	old(B, IGMP_REPORT, 2, G, 850 * SEC);
+	ask("10.0.0.9", 2, G, 1000, 0, 0, 860 * SEC);
+	mcast_table_expire(t, 865 * SEC);
+	assert(member(G, B)); /* it still counts */
+	ask("10.0.0.9", 2, G, 1000, 0, 0, 870 * SEC);
+	mcast_table_expire(t, 875 * SEC);
+	assert(!member(G, B));
 }
 
 static void test_senders(void)
@@ -289,7 +339,9 @@ int main(void)
 {
 	void (*tests[])(void) = { test_v2, test_v3, test_queriers,
 	                          test_quiet_hosts, test_odd_queries,
-	                          test_many_sources, test_senders, test_limits };
+	                          test_many_sources, test_forged_queries,
+	                          test_presumed_by_own_timers, test_senders,
+	                          test_limits };
 
 	for (unsigned int i = 0; i < sizeof(tests) / sizeof(tests[0]); i++) {
 		t = mcast_table_new();
