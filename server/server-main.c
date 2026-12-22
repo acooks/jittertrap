@@ -398,5 +398,8 @@ int main(int argc, char **argv)
 
 	closelog();
 
-	return 0;
+	/* Not return: that unloads the libraries while the sampling and capture
+	 * threads still use them, and libnl aborts */
+	fflush(NULL);
+	_exit(0);
 }
