@@ -10,21 +10,6 @@
 #include "video_detect.h"
 #include "flow.h"
 
-/* H.264 NAL unit types */
-#define H264_NAL_SLICE     1   /* Non-IDR slice */
-#define H264_NAL_IDR       5   /* IDR slice (keyframe) */
-#define H264_NAL_SPS       7   /* Sequence Parameter Set */
-#define H264_NAL_PPS       8   /* Picture Parameter Set */
-#define H264_NAL_STAP_A   24   /* Single-time aggregation packet */
-#define H264_NAL_FU_A     28   /* Fragmentation unit */
-
-/* H.265 NAL unit types */
-#define H265_NAL_VPS      32   /* Video Parameter Set */
-#define H265_NAL_SPS      33   /* Sequence Parameter Set */
-#define H265_NAL_PPS      34   /* Picture Parameter Set */
-#define H265_NAL_AP       48   /* Aggregation Packet */
-#define H265_NAL_FU       49   /* Fragmentation Unit */
-
 /* H.265 profile values (profile_idc) */
 #define H265_PROFILE_MAIN              1
 #define H265_PROFILE_MAIN_10           2
@@ -845,6 +830,50 @@ static int h265_ap_fu_header_valid(uint8_t first, uint8_t second)
 }
 
 /*
+ * Whether a NAL unit is a well-formed H.264 SEI: messages, each a type, a
+ * size and that many bytes, and a final 0x80. Types and sizes of 255 and
+ * more take several bytes. The sizes don't count the emulation prevention
+ * bytes (the 3 in 0 0 3).
+ */
+static int is_h264_sei(const uint8_t *nal, size_t len)
+{
+	enum { TYPE, SIZE, DATA } state = TYPE;
+	size_t size = 0;
+	int zeros = 0, messages = 0;
+
+	for (size_t i = 1; i < len; i++) {
+		uint8_t b = nal[i];
+
+		if (zeros >= 2 && b == 3) {
+			zeros = 0;
+			continue;
+		}
+		zeros = b ? 0 : zeros + 1;
+
+		switch (state) {
+		case TYPE:
+			if (messages && i == len - 1)
+				return b == 0x80;
+			if (b != 0xFF)
+				state = SIZE;
+			break;
+		case SIZE:
+			size += b;
+			if (b == 0xFF)
+				break;
+			messages++;
+			state = size ? DATA : TYPE;
+			break;
+		case DATA:
+			if (--size == 0)
+				state = TYPE;
+			break;
+		}
+	}
+	return 0;
+}
+
+/*
  * Detect H.264/H.265 from NAL unit header.
  * H.264 NAL: forbidden_zero_bit (1) | nal_ref_idc (2) | nal_unit_type (5)
  * H.265 NAL: forbidden_zero_bit (1) | nal_unit_type (6) | nuh_layer_id (6) | nuh_temporal_id_plus1 (3)
@@ -899,6 +928,10 @@ static enum video_codec detect_nal_codec(const uint8_t *payload, size_t len)
 	if (h264_type == 24) {
 		return VIDEO_CODEC_H264;
 	}
+
+	/* Its first bytes can also be an H.265 TSA_R slice's, so check it all */
+	if (first == H264_NAL_SEI && is_h264_sei(payload, len))
+		return VIDEO_CODEC_H264;
 
 	uint8_t h265_type = (first >> 1) & H265_NAL_TYPE_MASK;
 	int h265_valid = h265_header_valid(first, second);
