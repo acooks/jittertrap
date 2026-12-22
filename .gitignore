@@ -18,6 +18,7 @@ server/.pkglibdir
 server/test-mq
 server/test-mq-mt
 server/test-multi-mq
+server/test-mcast-msg
 server/test-pcap
 server/test-slist
 server/test-ws-origin
@@ -33,6 +34,9 @@ pathological-porcupines/infra/package-lock.json
 pathological-porcupines/screenshots/
 deps/toptalk/test-pps
 deps/toptalk/test-flow
+deps/toptalk/test-igmp
+deps/toptalk/test-mcast-capture
+deps/toptalk/test-mcast-table
 deps/toptalk/test-flow-key
 deps/toptalk/test-rtsp-tap
 deps/toptalk/test-video-detect

@@ -118,6 +118,37 @@ static uint32_t flow_hash_crc32c(const void *key, size_t len)
 /* Global RTSP tap state - shared across all packet processing */
 static struct rtsp_tap_state g_rtsp_tap;
 
+/* Multicast groups: filled by the capture thread, read by others. NULL if
+ * nothing is being captured, or without memory for it. The capture thread can
+ * be cancelled, so nothing done with the lock held may be a cancellation
+ * point: it would never be unlocked. */
+static struct mcast_table *mcast;
+static pthread_mutex_t mcast_mutex;
+static pthread_once_t mcast_mutex_once = PTHREAD_ONCE_INIT;
+
+/* While the capture thread waits for a reader, the reader runs at its priority:
+ * or other threads could keep the reader, and so the capture, from running */
+static void mcast_mutex_init(void)
+{
+	pthread_mutexattr_t attr;
+
+	pthread_mutexattr_init(&attr);
+	pthread_mutexattr_setprotocol(&attr, PTHREAD_PRIO_INHERIT);
+	pthread_mutex_init(&mcast_mutex, &attr);
+	pthread_mutexattr_destroy(&attr);
+}
+
+static void mcast_lock(void)
+{
+	pthread_once(&mcast_mutex_once, mcast_mutex_init);
+	pthread_mutex_lock(&mcast_mutex);
+}
+
+static void mcast_unlock(void)
+{
+	pthread_mutex_unlock(&mcast_mutex);
+}
+
 /* Optional packet capture callback - set by server if needed */
 static void (*pcap_store_callback)(const struct pcap_pkthdr *, const uint8_t *) = NULL;
 static void (*pcap_iface_callback)(int dlt) = NULL;
@@ -1405,9 +1436,32 @@ static void update_stats_tables(struct flow_pkt *pkt)
  * Benchmark hooks: expose internals for performance testing.
  */
 
+/* To a few ms, but doesn't go back when the time is set, as the packets'
+ * timestamps can */
+static uint64_t mcast_now_ms(void)
+{
+	struct timespec ts;
+
+	clock_gettime(CLOCK_MONOTONIC_COARSE, &ts);
+	return (uint64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+/* Start with an empty table, or none */
+static void mcast_reset(struct mcast_table *t)
+{
+	struct mcast_table *old;
+
+	mcast_lock();
+	old = mcast;
+	mcast = t;
+	mcast_unlock();
+	mcast_table_free(old);
+}
+
 /* What handle_packet keeps per flow beyond the stats tables */
 static void trackers_init(void)
 {
+	mcast_reset(mcast_table_new(mcast_now_ms()));
 	tcp_rtt_init();
 	tcp_window_init();
 	video_metrics_init();
@@ -1416,6 +1470,7 @@ static void trackers_init(void)
 
 static void trackers_cleanup(void)
 {
+	mcast_reset(NULL);
 	tcp_rtt_cleanup();
 	tcp_window_cleanup();
 	video_metrics_cleanup();
@@ -1610,6 +1665,54 @@ static const uint8_t *get_udp_payload(const struct pcap_pkthdr *h,
 	return *payload_len ? payload : NULL;
 }
 
+static void track_multicast(const struct flow_pkt *pkt, const uint8_t *wirebits)
+{
+	const struct flow *f = &pkt->flow_rec.flow;
+	struct igmp_msg msg;
+	int is_igmp = f->proto == IPPROTO_IGMP;
+
+	if (f->ethertype != ETHERTYPE_IP ||
+	    (!is_igmp && !IN_MULTICAST(ntohl(f->dst_ip.s_addr))))
+		return;
+	if (is_igmp && (!pkt->l4_len ||
+	                igmp_parse(wirebits + pkt->l4_offset, pkt->l4_len,
+	                           &msg)))
+		return;
+
+	mcast_lock();
+	if (mcast && is_igmp)
+		mcast_table_igmp(mcast, f->src_ip, &msg, mcast_now_ms());
+	else if (mcast)
+		mcast_table_data(mcast, f->src_ip, f->dst_ip,
+		                 pkt->flow_rec.bytes, mcast_now_ms());
+	mcast_unlock();
+}
+
+/* Regularly, or what has expired takes up the room when nobody reads it */
+static void mcast_expire(void)
+{
+	mcast_lock();
+	if (mcast)
+		mcast_table_expire(mcast, mcast_now_ms());
+	mcast_unlock();
+}
+
+int tt_mcast_read(tt_mcast_reader fn, void *data)
+{
+	int ret = -1;
+
+	mcast_lock();
+	if (mcast) {
+		uint64_t now = mcast_now_ms();
+
+		mcast_table_expire(mcast, now);
+		fn(mcast, now, data);
+		ret = 0;
+	}
+	mcast_unlock();
+	return ret;
+}
+
 static void handle_packet(uint8_t *user, const struct pcap_pkthdr *pcap_hdr,
                           const uint8_t *wirebits)
 {
@@ -1622,6 +1725,7 @@ static void handle_packet(uint8_t *user, const struct pcap_pkthdr *pcap_hdr,
 
 	if (0 == cbdata->decoder(pcap_hdr, wirebits, &pkt, errstr)) {
 		update_stats_tables(&pkt);
+		track_multicast(&pkt, wirebits);
 
 		/* Process TCP packets for RTT tracking */
 		if (pkt.flow_rec.flow.proto == IPPROTO_TCP) {
@@ -1966,6 +2070,7 @@ void *tt_intervals_run(void *p)
 	 * 500us total is 1000pkts.
 	 */
 	int cnt, max = 1000;
+	unsigned int tick = 0;
 
 	while (1) {
 		deadline = ts_add(deadline, interval);
@@ -1991,6 +2096,8 @@ void *tt_intervals_run(void *p)
 			 * get the errors out of this thread. */
 			ti->decode_errors++;
 		}
+		if (++tick % 1000 == 0) /* once a second */
+			mcast_expire();
 		clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &deadline, NULL);
 	}
 
@@ -2043,7 +2150,8 @@ int tt_intervals_init(struct tt_thread_info *ti)
 	atomic_store(&ti->t5_write_idx, 0);
 
 	ti->priv = calloc(1, sizeof(struct tt_thread_private));
-	if (!ti->priv) { return 1; }
+	if (!ti->priv)
+		goto cleanup;
 
 	err = init_pcap(&(ti->dev), &(ti->priv->pi));
 	if (err)
@@ -2054,6 +2162,7 @@ int tt_intervals_init(struct tt_thread_info *ti)
 	return 0;
 
 cleanup:
+	trackers_cleanup();
 	free(ti->priv);
 	ti->priv = NULL;
 	return 1;

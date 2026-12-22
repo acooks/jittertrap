@@ -1,0 +1,29 @@
+          <!-- Multicast Panel -->
+          <div id="mcastPanel" class="tab-pane fade" role="tabpanel">
+            <h6 class="mcast-title font-weight-bold">Multicast</h6>
+            <p id="mcast-off">No information: nothing is being captured on this interface.</p>
+            <div id="mcast-on" style="display: none;">
+              <p class="mb-1"><strong>Querier</strong> <span id="mcast-querier"></span></p>
+              <div id="mcast-querier-problems" class="mb-3"></div>
+              <svg id="mcast-diagram">
+                <text class="mcast-head mcast-head-senders" y="14" text-anchor="end">Senders</text>
+                <text class="mcast-head mcast-head-groups" y="14">Groups</text>
+                <text class="mcast-head mcast-head-subscribers" y="14">Subscribers</text>
+              </svg>
+              <div id="mcast-list"></div>
+              <button type="button" id="mcast-more" class="btn btn-link btn-sm p-0"></button>
+              <p id="mcast-missing" class="mcast-problem small mb-0"></p>
+              <div id="mcast-details">
+                <p class="mb-1"><strong></strong> <span class="text-muted"></span></p>
+                <div class="mcast-tables small"></div>
+              </div>
+              <p id="mcast-common" class="small text-muted mb-1">Also seen: <span id="mcast-common-groups"></span></p>
+              <p id="mcast-incomplete" class="mcast-problem">There is more multicast here than JitterTrap
+                keeps track of: some groups, senders or subscribers may be missing.</p>
+              <p id="mcast-none">No IPv4 multicast traffic or subscriptions seen yet.</p>
+              <p class="text-muted small mb-0">
+                Only what reaches this interface: a switch may keep other hosts' subscriptions
+                from it. See Help.
+              </p>
+            </div>
+          </div>

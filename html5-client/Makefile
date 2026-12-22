@@ -28,6 +28,7 @@ concat: createdirs coreconfig version
 	cat src/js/jittertrap-chart-window.js              >> ${CONCAT}
 	cat src/js/jittertrap-traps.js                     >> ${CONCAT}
 	cat src/js/jittertrap-pcap.js                      >> ${CONCAT}
+	cat src/js/jittertrap-mcast.js                     >> ${CONCAT}
 	cat src/js/jittertrap-webrtc.js                    >> ${CONCAT}
 	cat src/js/jittertrap-programs.js                  >> ${CONCAT}
 	cat src/js/jittertrap-version.js                   >> ${CONCAT}
@@ -100,6 +101,7 @@ assemble-html: createdirs
 	perl -pe 's|##PANEL-CHARTPARAMS##|`cat src/html/panel-chartparams.part.html`|ge' -i ${TPL}
 	perl -pe 's|##PANEL-IMPAIRMENTS##|`cat $(IMPAIRMENTS_PART)`|ge' -i ${TPL}
 	perl -pe 's|##PANEL-TRAPS##|`cat src/html/panel-traps.part.html`|ge' -i ${TPL}
+	perl -pe 's|##PANEL-MCAST##|`cat src/html/panel-mcast.part.html`|ge' -i ${TPL}
 	perl -pe 's|##PCAP-BUTTON##|`cat $(PCAP_BUTTON_PART)`|ge' -i ${TPL}
 	perl -pe 's|##PCAP-DISABLED-MODAL##|`cat $(PCAP_DISABLED_MODAL_PART)`|ge' -i ${TPL}
 	perl -pe 's|##PRODUCT-BRANDING##|${PRODUCT_BRANDING}|ge' -i ${TPL}

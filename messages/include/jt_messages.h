@@ -8,6 +8,7 @@
 
 #include "jt_msg_stats.h"
 #include "jt_msg_toptalk.h"
+#include "jt_msg_mcast.h"
 #include "jt_msg_list_ifaces.h"
 #include "jt_msg_select_iface.h"
 #include "jt_msg_netem_params.h"
@@ -33,6 +34,14 @@ static const struct jt_msg_type jt_messages[] =
                              .print = jt_toptalk_printer,
                              .free = jt_toptalk_free,
                              .get_test_msg = jt_toptalk_test_msg_get },
+
+     [JT_MSG_MCAST_V1] = { .type = JT_MSG_MCAST_V1,
+                           .key = "mcast",
+                           .to_struct = jt_mcast_unpacker,
+                           .to_json_string = jt_mcast_packer,
+                           .print = jt_mcast_printer,
+                           .free = jt_mcast_free,
+                           .get_test_msg = jt_mcast_test_msg_get },
 
      [JT_MSG_IFACE_LIST_V1] = { .type = JT_MSG_IFACE_LIST_V1,
 		                .key = "iface_list",

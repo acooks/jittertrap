@@ -405,6 +405,7 @@
       if (params.iface === selectedIface) handleMsgUpdateStats(params);
     },
     toptalk: handleMsgToptalk,
+    mcast: (params) => JT.mcast.processMsg(params),
     dev_select: handleMsgDevSelect,
     iface_list: handleMsgIfaces,
     netem_params: handleMsgNetemParams,

@@ -60,6 +60,34 @@
                           </td>
                         </tr>
                         <tr>
+                          <td class="align-top"><strong>Multicast</strong></td>
+                          <td>
+                            Shows IPv4 multicast streams from their senders, through their groups, to the subscribers, updated once a second. The bands are thicker for higher bitrates, on a logarithmic scale. Every subscriber gets the whole stream, so a group's subscribers are shown as one.
+                            <br><br>
+                            <span style="color: #4682B4;">Blue</span> streams are received. <span style="color: #a65f00;">Orange</span> ones aren't: nobody subscribed, or the subscribers want other senders. A dashed line leads to subscribers that receive nothing. Click a group for the details of each sender and subscriber.
+                            <br><br>
+                            <strong>Why streams stop:</strong> a subscription lasts only a few minutes unless it is renewed. The <strong>querier</strong>, a router or switch, regularly asks who is subscribed (IGMP), and the hosts answer. Switches that snoop IGMP stop passing on a stream when its subscriptions run out.
+                            <ul class="mb-0 mt-1">
+                              <li><strong>No querier seen</strong> &mdash; turn on the IGMP querier on one router or switch. Without switches that snoop, as in most homes, none is needed.</li>
+                              <li><strong>Several queriers go on asking</strong> &mdash; they may not hear each other. Check the network between them.</li>
+                              <li><strong>The querier asks too rarely</strong> &mdash; shorten its query interval, or make subscriptions last longer on the switches. Known after three queries.</li>
+                              <li><strong>Didn't answer the querier</strong> &mdash; the host's time to answer is over. It may be off or cut off, or its answers get lost. Its subscription runs out unless it answers in time.</li>
+                              <li><strong>Last subscription ran out</strong> &mdash; nobody renewed it, and nobody left. Shown for 10 minutes.</li>
+                              <li><strong>Want other senders</strong> &mdash; with IGMPv3, a host can subscribe to particular senders only. Compare <em>Wants</em> with the senders' addresses.</li>
+                            </ul>
+                            <br>
+                            <strong>In the details:</strong>
+                            <ul class="mb-0 mt-1">
+                              <li><strong>Wanted</strong> &mdash; whether any subscriber wants what this sender sends.</li>
+                              <li><strong>Expires in</strong> &mdash; when the subscription runs out if it isn't renewed.</li>
+                              <li><strong>Others answered for it</strong> &mdash; normal with IGMPv1 and v2: a host keeps quiet when another answers. It may still be subscribed, or have left.</li>
+                              <li><strong>Also in</strong> &mdash; other groups the same host is subscribed to.</li>
+                            </ul>
+                            <br>
+                            <strong>What may be missing:</strong> only what reaches this interface is listed. A switch that snoops IGMP doesn't pass on other hosts' subscriptions. To see them, use a mirror port, or run JitterTrap on the router or an inline bridge. Hosts that subscribed before the capture began appear when they next answer the querier.
+                          </td>
+                        </tr>
+                        <tr>
                           <td class="align-top"><strong>TCP RTT</strong></td>
                           <td>
                             Shows round-trip time (RTT) for TCP flows over time. RTT is measured using TCP sequence numbers and acknowledgements. Each flow uses the same color as in the Top Talkers chart.

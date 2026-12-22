@@ -17,6 +17,7 @@
 #include "intervals.h"
 
 #include "tt_thread.h"
+#include "mcast_msg.h"
 #include "pcap_buffer.h"
 #include "realtime.h"
 #ifdef ENABLE_WEBRTC_PLAYBACK
@@ -440,6 +441,17 @@ int queue_tt_msg(int interval)
 	return 0;
 }
 
+
+static void fill_mcast_msg(const struct mcast_table *t, uint64_t now, void *msg)
+{
+	mcast_msg_fill(msg, t, now);
+}
+
+void tt_thread_get_mcast(struct jt_msg_mcast *msg)
+{
+	if (tt_mcast_read(fill_mcast_msg, msg))
+		memset(msg, 0, sizeof(*msg)); /* not capturing */
+}
 
 /* TODO: calculate the GCD of tt_intervals
  * updates output var intervals
