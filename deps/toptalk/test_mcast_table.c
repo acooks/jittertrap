@@ -168,6 +168,75 @@ static void test_queriers(void)
 	assert(n == 2);
 }
 
+/* v1 and v2 hosts, and v3 hosts asked in v2, leave it to one to answer */
+static void test_quiet_hosts(void)
+{
+	v3(A, IGMP_IS_EXCLUDE, G, NULL, 0);
+	ask("10.0.0.9", 2, "0.0.0.0", 10000, 0, 0, 200 * SEC);
+	old(B, IGMP_REPORT, 2, G, 205 * SEC);
+	assert(!mcast_member_is_presumed(t, member(G, A), 205 * SEC));
+	mcast_table_expire(t, 300 * SEC);
+	assert(mcast_member_is_presumed(t, member(G, A), 300 * SEC));
+	assert(!mcast_member_is_presumed(t, member(G, B), 300 * SEC));
+
+	/* A v1 host doesn't answer queries about a group */
+	old("10.0.0.3", IGMP_REPORT, 1, G, 300 * SEC);
+	ask("10.0.0.9", 2, G, 1000, 0, 0, 301 * SEC);
+	mcast_table_expire(t, 310 * SEC);
+	assert(member(G, "10.0.0.3") && member(G, A));
+}
+
+static void test_odd_queries(void)
+{
+	const struct mcast_querier *q;
+	unsigned int n;
+	char addr[INET_ADDRSTRLEN];
+
+	/* One that only asks from 0.0.0.0 sets the timers all the same */
+	ask("0.0.0.0", 3, "0.0.0.0", 10000, 2, 300, 0);
+	assert(!mcast_table_querier(t));
+	assert(mcast_table_membership_ms(t) == 610 * SEC);
+
+	/* Even with no time to answer, there is some */
+	v3(A, IGMP_IS_EXCLUDE, G, NULL, 0);
+	ask("10.0.0.9", 3, G, 0, 2, 125, 1 * SEC);
+	mcast_table_expire(t, 1 * SEC);
+	assert(member(G, A));
+	mcast_table_expire(t, 3 * SEC);
+	assert(!member(G, A));
+
+	/* Timers of days are cut short, and the last querier gets a place */
+	for (int i = 1; i <= 20; i++) {
+		snprintf(addr, sizeof(addr), "0.0.0.%d", i);
+		ask(addr, 3, "0.0.0.0", 3174400, 7, 31744, (3 + i) * SEC);
+	}
+	assert(mcast_table_membership_ms(t) == MCAST_MAX_LIFETIME_MS);
+	ask("10.0.0.9", 2, "0.0.0.0", 10000, 0, 0, 30 * SEC);
+	q = mcast_table_queriers(t, &n);
+	assert(n == MCAST_MAX_QUERIERS);
+	while (n && q[n - 1].addr.s_addr != ip("10.0.0.9").s_addr)
+		n--;
+	assert(n);
+	mcast_table_expire(t, 30 * SEC + MCAST_MAX_LIFETIME_MS);
+	mcast_table_queriers(t, &n);
+	assert(n == 0);
+}
+
+/* More sources than there is room for, one by one, and none again */
+static void test_many_sources(void)
+{
+	char addr[INET_ADDRSTRLEN];
+
+	for (int i = 0; i < 40; i++) {
+		snprintf(addr, sizeof(addr), "1.1.1.%d", i % 20);
+		v3(A, i < 20 ? IGMP_ALLOW_NEW : IGMP_BLOCK_OLD, "232.1.1.1",
+		   addr, 0);
+		if (i == 19)
+			assert(member("232.1.1.1", A)->more_sources == 4);
+		assert(!member("232.1.1.1", A) == (i == 39));
+	}
+}
+
 static void test_senders(void)
 {
 	const struct mcast_group *g;
@@ -218,8 +287,9 @@ static void test_limits(void)
 
 int main(void)
 {
-	void (*tests[])(void) = { test_v2, test_v3, test_queriers, test_senders,
-	                          test_limits };
+	void (*tests[])(void) = { test_v2, test_v3, test_queriers,
+	                          test_quiet_hosts, test_odd_queries,
+	                          test_many_sources, test_senders, test_limits };
 
 	for (unsigned int i = 0; i < sizeof(tests) / sizeof(tests[0]); i++) {
 		t = mcast_table_new();

@@ -105,6 +105,39 @@ static int grow(void **array, unsigned int n, unsigned int max, size_t size)
 	return 1;
 }
 
+/* The querier's settings, or the defaults for those it doesn't tell */
+static uint64_t robustness_of(const struct mcast_querier *q)
+{
+	return q && q->robustness ? q->robustness : MCAST_DEFAULT_ROBUSTNESS;
+}
+
+static uint64_t interval_ms_of(const struct mcast_querier *q)
+{
+	return 1000ULL * (q && q->interval_sec ? q->interval_sec
+	                                       : MCAST_DEFAULT_INTERVAL_SEC);
+}
+
+static uint64_t max_resp_ms_of(const struct mcast_querier *q)
+{
+	return q && q->max_resp_ms ? q->max_resp_ms : MCAST_DEFAULT_MAX_RESP_MS;
+}
+
+static uint64_t limit_lifetime(uint64_t ms)
+{
+	return ms < MCAST_MAX_LIFETIME_MS ? ms : MCAST_MAX_LIFETIME_MS;
+}
+
+/* The querier whose timers the hosts go by: the one in charge, or else one that
+ * asks from 0.0.0.0. NULL if there is none. */
+static const struct mcast_querier *timer_querier(const struct mcast_table *t)
+{
+	const struct mcast_querier *q = mcast_table_querier(t);
+
+	for (unsigned int i = 0; i < t->num_queriers && !q; i++)
+		q = &t->queriers[i];
+	return q;
+}
+
 static struct mcast_member *find_member(struct mcast_group *g,
                                         struct in_addr addr)
 {
@@ -146,8 +179,8 @@ static void add_source(struct mcast_member *m, struct in_addr source)
 	}
 	if (m->num_sources < MCAST_MAX_SOURCES)
 		m->sources[m->num_sources++] = source;
-	else
-		m->more_sources = 1;
+	else if (m->more_sources < UINT16_MAX)
+		m->more_sources++;
 }
 
 static void remove_source(struct mcast_member *m, struct in_addr source)
@@ -158,6 +191,9 @@ static void remove_source(struct mcast_member *m, struct in_addr source)
 			return;
 		}
 	}
+	/* It must be one there was no room for */
+	if (m->more_sources)
+		m->more_sources--;
 }
 
 /* Whether a member is subscribed to nothing, which is how v3 leaves */
@@ -179,6 +215,7 @@ static void old_report(struct mcast_table *t, struct in_addr src,
                        const struct igmp_msg *msg, uint64_t now)
 {
 	struct mcast_group *g = get_group(t, msg->group);
+	const struct mcast_querier *q = timer_querier(t);
 	struct mcast_member *m;
 
 	if (!g)
@@ -191,9 +228,10 @@ static void old_report(struct mcast_table *t, struct in_addr src,
 		m->num_sources = m->more_sources = 0;
 		heard_from(t, m, msg->version, now);
 	}
-	/* The others heard it too, and won't answer themselves */
+	/* The others heard it too, and won't answer themselves. Nor will those
+	 * that spoke v3, if they are asked in an older version. */
 	for (unsigned int i = 0; i < g->num_members; i++) {
-		if (g->members[i].version < 3)
+		if (g->members[i].version < 3 || (q && q->version < 3))
 			g->members[i].expires =
 			    now + mcast_table_membership_ms(t);
 	}
@@ -241,40 +279,25 @@ static void v3_record(struct mcast_table *t, struct in_addr src,
 		heard_from(t, m, 3, now);
 }
 
+/* If there's no room, one takes the place of the one not seen for longest */
 static struct mcast_querier *get_querier(struct mcast_table *t,
                                          struct in_addr addr)
 {
-	struct mcast_querier *q;
+	struct mcast_querier *q = &t->queriers[0];
 
 	for (unsigned int i = 0; i < t->num_queriers; i++) {
 		if (t->queriers[i].addr.s_addr == addr.s_addr)
 			return &t->queriers[i];
+		if (t->queriers[i].last_seen < q->last_seen)
+			q = &t->queriers[i];
 	}
-	if (t->num_queriers == MCAST_MAX_QUERIERS) {
+	if (t->num_queriers < MCAST_MAX_QUERIERS)
+		q = &t->queriers[t->num_queriers++];
+	else
 		t->dropped++;
-		return NULL;
-	}
-	q = &t->queriers[t->num_queriers++];
 	memset(q, 0, sizeof(*q));
 	q->addr = addr;
 	return q;
-}
-
-/* The querier's settings, or the defaults for those it doesn't tell */
-static uint64_t robustness_of(const struct mcast_querier *q)
-{
-	return q && q->robustness ? q->robustness : MCAST_DEFAULT_ROBUSTNESS;
-}
-
-static uint64_t interval_ms_of(const struct mcast_querier *q)
-{
-	return 1000ULL * (q && q->interval_sec ? q->interval_sec
-	                                       : MCAST_DEFAULT_INTERVAL_SEC);
-}
-
-static uint64_t max_resp_ms_of(const struct mcast_querier *q)
-{
-	return q && q->max_resp_ms ? q->max_resp_ms : MCAST_DEFAULT_MAX_RESP_MS;
 }
 
 /* The querier asks who is still there, having heard someone leave: those that
@@ -283,13 +306,21 @@ static void group_query(struct mcast_table *t, const struct igmp_msg *msg,
                         uint64_t now)
 {
 	struct mcast_group *g = find_group(t, msg->group);
-	uint64_t expires = now + msg->max_resp_ms *
+	uint64_t max_resp_ms = msg->max_resp_ms > MCAST_MIN_GROUP_RESP_MS
+	                           ? msg->max_resp_ms
+	                           : MCAST_MIN_GROUP_RESP_MS;
+	uint64_t expires = now + max_resp_ms *
 	                   (msg->robustness ? msg->robustness
 	                                    : MCAST_DEFAULT_ROBUSTNESS);
 
 	/* About some sources only, or not to change timers */
 	if (!g || msg->num_sources || msg->suppress)
 		return;
+	/* v1 hosts don't answer these, and others may leave it to them */
+	for (unsigned int i = 0; i < g->num_members; i++) {
+		if (g->members[i].version == 1)
+			return;
+	}
 	for (unsigned int i = 0; i < g->num_members; i++) {
 		if (g->members[i].expires > expires)
 			g->members[i].expires = expires;
@@ -303,9 +334,8 @@ static void query(struct mcast_table *t, struct in_addr src,
 
 	if (msg->group.s_addr)
 		group_query(t, msg, now);
-	if (!q)
-		return;
 
+	q->last_seen = now;
 	q->version = msg->version;
 	if (msg->version == 3) {
 		q->robustness = msg->robustness;
@@ -321,8 +351,8 @@ static void query(struct mcast_table *t, struct in_addr src,
 		q->last_query = now;
 	}
 	/* As long as another router would wait before taking over */
-	q->expires = now + robustness_of(q) * interval_ms_of(q) +
-	             max_resp_ms_of(q) / 2;
+	q->expires = now + limit_lifetime(robustness_of(q) * interval_ms_of(q) +
+	                                  max_resp_ms_of(q) / 2);
 }
 
 void mcast_table_igmp(struct mcast_table *t, struct in_addr src,
@@ -471,9 +501,16 @@ const struct mcast_querier *mcast_table_querier(const struct mcast_table *t)
 
 uint64_t mcast_table_membership_ms(const struct mcast_table *t)
 {
-	const struct mcast_querier *q = mcast_table_querier(t);
+	const struct mcast_querier *q = timer_querier(t);
 
-	return robustness_of(q) * interval_ms_of(q) + max_resp_ms_of(q);
+	return limit_lifetime(robustness_of(q) * interval_ms_of(q) +
+	                      max_resp_ms_of(q));
+}
+
+int mcast_member_is_presumed(const struct mcast_table *t,
+                             const struct mcast_member *m, uint64_t now)
+{
+	return now - m->last_report >= mcast_table_membership_ms(t);
 }
 
 uint64_t mcast_table_dropped(const struct mcast_table *t)

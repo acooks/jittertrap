@@ -13,7 +13,8 @@
  *
  * Subscribers are kept per host, as v3 hosts all report. With v1 and v2 only
  * one host per group answers a query and the others keep quiet, so one that
- * answers keeps the others of v1 and v2 alive too.
+ * answers keeps the others alive too. Some may be gone: see
+ * mcast_member_is_presumed.
  *
  * What comes from the network is limited in number, and counted in dropped
  * when there is no room. Not thread-safe. Times are in ms, from any clock that
@@ -34,12 +35,19 @@
 #define MCAST_DEFAULT_INTERVAL_SEC 125
 #define MCAST_DEFAULT_MAX_RESP_MS 10000
 
+/* No subscription or querier lasts longer than this without being heard from:
+ * a forged query could otherwise make it days */
+#define MCAST_MAX_LIFETIME_MS 3600000
+
+/* The least time to answer a query about a group */
+#define MCAST_MIN_GROUP_RESP_MS 1000
+
 struct mcast_member {
 	struct in_addr addr;
 	uint8_t version;       /* of the IGMP it speaks */
 	uint8_t exclude;       /* Wants every source but these; else only these */
 	uint8_t num_sources;
-	uint8_t more_sources;  /* There were more than fit here */
+	uint16_t more_sources; /* How many there was no room for; roughly */
 	struct in_addr sources[MCAST_MAX_SOURCES];
 	uint64_t last_report;
 	uint64_t expires;
@@ -69,6 +77,7 @@ struct mcast_querier {
 	uint32_t max_resp_ms;
 	uint64_t last_query;   /* general ones only, as is prev_query: */
 	uint64_t prev_query;   /* the time between them. 0: none yet */
+	uint64_t last_seen;    /* any query */
 	uint64_t expires;
 };
 
@@ -103,6 +112,11 @@ const struct mcast_querier *mcast_table_querier(const struct mcast_table *t);
 
 /* How long a subscription lasts without a new report */
 uint64_t mcast_table_membership_ms(const struct mcast_table *t);
+
+/* Whether the member hasn't reported for that long, but is still listed because
+ * another did: it may be keeping quiet, or be gone */
+int mcast_member_is_presumed(const struct mcast_table *t,
+                             const struct mcast_member *m, uint64_t now);
 
 /* Groups, hosts and so on there was no room for */
 uint64_t mcast_table_dropped(const struct mcast_table *t);
